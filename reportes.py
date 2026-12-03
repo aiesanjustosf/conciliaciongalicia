@@ -67,6 +67,8 @@ def generar_excel(result: dict, gastos: dict, saldos_m: dict, saldos_b: dict, pe
         "Relaciones de pagadores confirmadas en otro período: siempre son sugerencias, nunca conciliación automática.",
         "Nombres del banco pueden estar truncados. Se requieren al menos dos tokens significativos coincidentes.",
         "Si cuenta asociada y ordenante difieren, se marca para revisión aunque coincida observación.",
+        "Asientos CCPC / CHESS sin cuenta asociada: observación con apellido exacto único SIGMA permite comparar montos por cliente, NO conciliar 1 a 1 automáticamente.",
+        "Un apellido aproximado (posible error ortográfico) solo se propone; requiere aprobación manual para afectar el total por cliente.",
         "Candidatos: importe y sentido exactos, fechas con distancia hasta dos días, sin conciliación automática.",
         "Los cargos bancarios se apartan del cruce 1:1 y se controlan por suma de categorías.",
         "SIRCREB y Ley 25.413 son retenciones/impuestos; no deben confundirse con una comisión comercial.",
@@ -93,6 +95,22 @@ def generar_excel(result: dict, gastos: dict, saldos_m: dict, saldos_b: dict, pe
         "Pase Mayor": gastos["detalle_mayor"],
         "Reglas": reglas,
     }
+    if "sigma_fuente_mayor" in result["mayor"].columns:
+        todas_obs = result["mayor"].loc[
+            result["mayor"]["sigma_fuente_mayor"].str.startswith("Observación", na=False) |
+            result["mayor"]["sigma_estado_mayor"].isin(["Observación para revisar", "Observación ambigua"])
+        ].copy()
+        if not todas_obs.empty:
+            todas_obs["Importe $"] = todas_obs["monto"] / 100
+            datos["Asientos Observacion"] = todas_obs[["fila_excel", "fecha_op", "comprobante", "concepto",
+                     "observacion", "Importe $", "sigma_estado_mayor", "sigma_codigo_mayor", "sigma_nombre_mayor",
+                     "sigma_fuente_mayor", "sigma_codigo_sugerido_mayor", "sigma_nombre_sugerido_mayor",
+                     "sigma_motivo_sugerencia_mayor"]].rename(columns={
+                         "fila_excel":"Fila mayor", "fecha_op":"Fecha", "comprobante":"Comp.",
+                         "concepto":"Concepto", "observacion":"Observación", "sigma_estado_mayor":"Estado SIGMA",
+                         "sigma_codigo_mayor":"Código SIGMA", "sigma_nombre_mayor":"Cliente SIGMA",
+                         "sigma_fuente_mayor":"Origen identificación", "sigma_codigo_sugerido_mayor":"Código sugerido",
+                         "sigma_nombre_sugerido_mayor":"Cliente sugerido", "sigma_motivo_sugerencia_mayor":"Motivo sugerencia"})
     if diferencias_clientes and diferencias_clientes.get("disponible"):
         datos["Diferencias Clientes"] = diferencias_clientes["por_cliente"]
         datos["Diferencias Dia"] = diferencias_clientes["por_dia"]

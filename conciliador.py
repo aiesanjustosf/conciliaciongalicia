@@ -81,6 +81,10 @@ def _evidencia(b: pd.Series, m: pd.Series) -> tuple[bool, str]:
         cb = str(b.get("sigma_codigo_banco", ""))
         cm = str(m.get("sigma_codigo_mayor", ""))
         if eb == "Identificado" and em == "Identificado" and cb and cb == cm:
+            fuente = str(m.get("sigma_fuente_mayor", "") or "")
+            if fuente.startswith("Observación"):
+                return False, (f"Mismo cliente SIGMA {cb}, pero el mayor fue identificado por {fuente.lower()}. "
+                               "Verificar operación antes de conciliar 1 a 1.")
             return True, f"CUIT bancario vinculado por SIGMA a la cuenta {cb}; código del mayor idéntico."
         if eb == "Identificado" and em == "Identificado" and cb != cm:
             sugeridos = str(b.get("sigma_sugerencia", "") or "").split(", ")
@@ -138,6 +142,7 @@ def _formato_match(b: pd.Series, m: pd.Series, clase: str, motivo: str) -> dict:
         "Código SIGMA mayor": m.get("sigma_codigo_mayor", ""),
         "Cliente SIGMA mayor": m.get("sigma_nombre_mayor", ""),
         "Estado SIGMA mayor": m.get("sigma_estado_mayor", "Sin padrón"),
+        "Origen identificación mayor": m.get("sigma_fuente_mayor", ""),
         "Observación mayor": m["observacion"],
         "Importe $": int(b["monto"]) / 100,
         "Motivo": motivo,
@@ -164,11 +169,14 @@ def _vista_mayor(mayor: pd.DataFrame, ids: set[str]) -> pd.DataFrame:
     aux = mayor.loc[mayor["id"].isin(ids)].copy()
     aux["Importe $"] = aux["monto"] / 100
     cols = ["id", "fila_excel", "fecha_op", "Asiento", "comprobante", "concepto", "observacion",
-            "cuenta_codigo", "cuenta_nombre", "sigma_nombre_mayor", "sigma_estado_mayor", "Importe $"]
+            "cuenta_codigo", "cuenta_nombre", "sigma_nombre_mayor", "sigma_estado_mayor",
+            "sigma_fuente_mayor", "sigma_nombre_sugerido_mayor", "sigma_motivo_sugerencia_mayor", "Importe $"]
     rename = {"id": "ID", "fila_excel": "Fila Excel", "fecha_op": "Fecha",
               "comprobante": "Comp.", "concepto": "Concepto", "observacion": "Observación",
               "cuenta_codigo": "Código SIGMA en mayor", "cuenta_nombre": "Cuenta asociada",
-              "sigma_nombre_mayor": "Cliente SIGMA", "sigma_estado_mayor": "Estado SIGMA"}
+              "sigma_nombre_mayor": "Cliente SIGMA", "sigma_estado_mayor": "Estado SIGMA",
+              "sigma_fuente_mayor": "Origen identificación", "sigma_nombre_sugerido_mayor": "Cliente sugerido",
+              "sigma_motivo_sugerencia_mayor": "Motivo sugerencia"}
     return aux[[x for x in cols if x in aux.columns]].rename(columns=rename)
 
 

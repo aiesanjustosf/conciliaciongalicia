@@ -119,3 +119,30 @@ python -m unittest discover -s tests -v
 - Se evita el error `ValueError` de Streamlit/PyArrow al mostrar asientos o descripciones del mayor donde Excel mezcla números y texto.
 - `presentacion.py` prepara copias de las tablas únicamente para pantalla; **no altera montos, conciliación, saldos ni Excel exportado**.
 - La grilla de validación rápida también se normaliza para evitar el mismo inconveniente.
+
+## Versión 2.5 – Asientos CCPC / CHESS con cliente en la observación
+
+Cuando un asiento del mayor está registrado como `CCPC / asiento chess` y no tiene
+`Cuenta Asociada`, la app analiza `Observacion`, por ejemplo `transf pietrani 19-10`.
+
+- Busca apellidos **exactos y únicos** dentro del padrón SIGMA y los atribuye al
+  cliente para el tablero de **diferencias agregadas por cliente**. Conserva la
+  referencia de la fila original y muestra que el vínculo surgió de la observación.
+- Si aparece un apellido con **un posible error de escritura**, propone el cliente
+  pero no lo incorpora al total hasta que el operador lo confirme. Puede confirmar
+  varios asientos de una vez desde el apartado **Identificación de clientes por SIGMA**.
+- Si hay más de una cuenta SIGMA para el mismo apellido, no asigna ninguna.
+- Si el asiento ya trae un código en `Cuenta Asociada`, ese código prevalece:
+  una observación no puede sobrescribirlo.
+- Los asientos reconocidos por observación nunca quedan **conciliados 1:1**
+  automáticamente solo por ese nombre. Deben mantenerse los controles de importe,
+  fecha, contraparte y duplicados; los asientos globales se comparan por total.
+- El Excel de resultados agrega la hoja **Asientos Observacion**, donde se puede
+  auditar el origen de las asociaciones y las sugerencias pendientes.
+
+**Ejemplo real del SIGMA suministrado:** `PIETRANI PABLO DARIO` corresponde al
+código `000252`. `transf pietrani` produce una asociación exacta y orientativa;
+`transf pietroni` queda como sugerencia por parecido para revisión.
+
+La V2.5 conserva la estética AIE y el resto de la conciliación de la V2.4. No
+cambia los importes de los archivos ni registra asientos en el sistema contable.

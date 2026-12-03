@@ -195,14 +195,20 @@ contenido_b = archivo_banco.getvalue()
 huella_sigma = (padron[["codigo", "nombre", "cuit"]].to_csv(index=False).encode("utf-8")
                 if padron is not None else b"SIN-SIGMA")
 llave = hashlib.sha256(contenido_m + b":" + contenido_b + b":" + huella_sigma).hexdigest()[:20]
+if st.session_state.get("llave_observaciones") != llave:
+    st.session_state["llave_observaciones"] = llave
+    st.session_state["observaciones_confirmadas"] = {}
 
 try:
     mayor, saldos_m = leer_mayor(contenido_m)
     banco, saldos_b = leer_banco(contenido_b)
     periodo = validar_periodo(mayor, banco)
     if padron is not None:
-        mayor, banco = enriquecer_movimientos(mayor, banco, padron,
-                                              st.session_state.get("relaciones_pagador", []))
+        mayor, banco = enriquecer_movimientos(
+            mayor, banco, padron,
+            st.session_state.get("relaciones_pagador", []),
+            st.session_state.get("observaciones_confirmadas", {}),
+        )
 except ArchivoInvalido as err:
     st.error(str(err))
     st.stop()
@@ -231,7 +237,52 @@ if padron is not None:
     c_s1.metric("Clientes importados", f"{datos_sig['registros']:,}".replace(",", "."))
     c_s2.metric("CUIT/CUIL válidos", f"{datos_sig['cuit_validos']:,}".replace(",", "."))
     c_s3.metric("CUIT compartidos", datos_sig["cuit_compartidos"])
-    c_s4.metric("Asientos con código SIGMA", int(mayor["sigma_estado_mayor"].eq("Identificado").sum()))
+    c_s4.metric("Asientos identificados SIGMA", int(mayor["sigma_estado_mayor"].eq("Identificado").sum()))
+    exactos_obs = mayor.loc[mayor["sigma_fuente_mayor"].str.startswith("Observación", na=False)].copy()
+    pendientes_obs = mayor.loc[mayor["sigma_estado_mayor"].eq("Observación para revisar")].copy()
+    ambiguos_obs = mayor.loc[mayor["sigma_estado_mayor"].eq("Observación ambigua")].copy()
+    st.caption(f"Identificados por observación CCPC / CHESS: **{len(exactos_obs)}** · "
+               f"Con posible error de escritura para revisar: **{len(pendientes_obs)}** · "
+               f"Ambiguos: **{len(ambiguos_obs)}**. No se valida automáticamente ningún cruce 1 a 1 solo por apellido.")
+    with st.expander("Identificación de asientos CHESS por observación · Revisar sugerencias", expanded=not pendientes_obs.empty):
+        st.markdown("El mayor puede tener asientos **CCPC / asiento chess** sin `Cuenta Asociada`, "
+                    "pero con el cliente escrito en `Observacion`, por ejemplo `transf pietrani 19-10`. "
+                    "Si el apellido es único y exacto en SIGMA, se usa para el **control de totales por cliente**, "
+                    "sin dar por conciliado el movimiento individual. Los nombres aproximados necesitan confirmación.")
+        if not exactos_obs.empty:
+            st.markdown("**Identificados por apellido exacto en observación**")
+            vista_exactos = exactos_obs.copy()
+            vista_exactos["Importe $"] = vista_exactos["monto"] / 100
+            ver_tabla(vista_exactos.rename(columns={"fila_excel": "Fila mayor", "fecha_op": "Fecha",
+                   "observacion": "Observación", "sigma_nombre_mayor": "Cliente SIGMA",
+                   "sigma_codigo_mayor": "Código SIGMA", "sigma_fuente_mayor": "Fuente"})[
+                   ["Fila mayor", "Fecha", "Observación", "Cliente SIGMA", "Código SIGMA", "Importe $", "Fuente"]],
+                   "Sin asientos identificados por observación exacta.")
+        if not pendientes_obs.empty:
+            st.markdown("**Posibles clientes por nombre parecido (no imputados todavía)**")
+            pendientes_obs["Importe $"] = pendientes_obs["monto"] / 100
+            ver_tabla(pendientes_obs.rename(columns={"fila_excel": "Fila mayor", "fecha_op": "Fecha",
+                     "observacion": "Observación", "sigma_nombre_sugerido_mayor": "Cliente sugerido",
+                     "sigma_motivo_sugerencia_mayor": "Motivo"})[
+                     ["Fila mayor", "Fecha", "Observación", "Cliente sugerido", "Motivo", "Importe $"]],
+                     "No hay apellidos parecidos pendientes.")
+            etiquetas_obs = {str(m["id"]): (f"Fila {m['fila_excel']} · {m['observacion']} → "
+                                  f"{m['sigma_nombre_sugerido_mayor']} · {moneda(int(m['monto']))}")
+                             for _, m in pendientes_obs.iterrows()}
+            elegidos_obs = st.multiselect("Asientos cuya identidad verificaste (podés seleccionar varios)",
+                                           options=list(etiquetas_obs),
+                                           format_func=lambda x: etiquetas_obs[x], key=f"asientos_observacion_revisados_{llave}_{len(st.session_state['observaciones_confirmadas'])}")
+            if st.button(f"Confirmar {len(elegidos_obs)} asociación(es) de cliente",
+                         disabled=not elegidos_obs, key="confirmar_identidad_observacion"):
+                nuevos = dict(st.session_state["observaciones_confirmadas"])
+                for _, m in pendientes_obs.loc[pendientes_obs["id"].isin(elegidos_obs)].iterrows():
+                    nuevos[str(m["id"])] = str(m["sigma_codigo_sugerido_mayor"])
+                st.session_state["observaciones_confirmadas"] = nuevos
+                st.rerun()
+        if not ambiguos_obs.empty:
+            st.warning(f"{len(ambiguos_obs)} asiento(s) con apellidos ambiguos. No se asociaron a ninguna cuenta.")
+            ver_tabla(ambiguos_obs[["fila_excel", "observacion", "sigma_motivo_sugerencia_mayor"]],
+                      "Sin observaciones ambiguas.")
     st.caption("Los CUIT compartidos, códigos duplicados y pagos por terceros no habilitan conciliación automática.")
 
 with st.expander("Control opcional · Identificar el pase global de gastos bancarios", expanded=False):
@@ -437,7 +488,7 @@ with p0:
                 ver_tabla(detalle_b.rename(columns={"fecha_op": "Fecha", "descripcion_banco": "Descripción", "nombre_banco": "Ordenante", "fila_excel": "Fila Excel"})[["Fecha", "Importe $", "Ordenante", "Descripción", "Fila Excel"]], "Sin créditos bancarios identificados para el cliente.")
             with cm:
                 st.markdown(f"**Mayor: {moneda(int(detalle_m['monto'].sum()))}**")
-                ver_tabla(detalle_m.rename(columns={"fecha_op": "Fecha", "fila_excel": "Fila Excel", "observacion": "Observación"})[["Fecha", "Importe $", "Observación", "Asiento", "Fila Excel"]], "Sin débitos contables identificados para el cliente.")
+                ver_tabla(detalle_m.rename(columns={"fecha_op": "Fecha", "fila_excel": "Fila Excel", "observacion": "Observación", "sigma_fuente_mayor": "Identificado por"})[["Fecha", "Importe $", "Observación", "Asiento", "Identificado por", "Fila Excel"]], "Sin débitos contables identificados para el cliente.")
         with st.expander("Movimientos sin identificación SIGMA (fuera de la comparación)"):
             ver_tabla(diferencias["sin_identificar"], "Todos los movimientos de ingreso/debe están identificados.")
         st.caption("Este tablero es un control por montos. No realiza ni certifica una conciliación automática de movimientos agregados.")

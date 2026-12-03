@@ -11,6 +11,7 @@ import re
 import pandas as pd
 
 from lectores import ArchivoInvalido, _abrir_tabla
+from observaciones_cliente import construir_indice, identificar_observacion
 
 
 def codigo_cliente(valor: object) -> str:
@@ -97,7 +98,8 @@ def resumen_sigma(padron: pd.DataFrame) -> dict:
 
 
 def enriquecer_movimientos(mayor: pd.DataFrame, banco: pd.DataFrame, padron: pd.DataFrame,
-                           relaciones: list[dict] | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
+                           relaciones: list[dict] | None = None,
+                           confirmaciones_observacion: dict[str, str] | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Enriquece ambos movimientos sin cambiar sus importes, fechas ni IDs.
 
     CUIT compartido y códigos duplicados quedan ambiguos: nunca se usan para auto-conciliar.
@@ -111,6 +113,8 @@ def enriquecer_movimientos(mayor: pd.DataFrame, banco: pd.DataFrame, padron: pd.
         if r["cuit_valido"]:
             por_cuit[r["cuit"]].add(r["codigo"])
 
+    indice_obs = construir_indice(padron)
+    confirmaciones_observacion = confirmaciones_observacion or {}
     for i, m in mayor.iterrows():
         code = m.get("cuenta_codigo", "") or codigo_del_mayor(m.get("Cuenta Asociada", ""))
         mayor.at[i, "cuenta_codigo"] = code
@@ -124,10 +128,36 @@ def enriquecer_movimientos(mayor: pd.DataFrame, banco: pd.DataFrame, padron: pd.
         else:
             r = records[0]
             status, nombre, cuit = "Identificado", r["nombre"], r["cuit"] if r["cuit_valido"] else ""
+        fuente = "Cuenta Asociada" if status == "Identificado" else ""
+        sugerido_codigo, sugerido_nombre, sugerido_motivo = "", "", ""
+        if not code and not str(m.get("cuenta_nombre", "") or "").strip():
+            hallazgo = identificar_observacion(m.to_dict(), indice_obs)
+            if hallazgo["estado"] == "Identificado por observación":
+                code, nombre = hallazgo["codigo"], hallazgo["nombre"]
+                r = por_codigo[code][0]
+                cuit = r["cuit"] if r["cuit_valido"] else ""
+                status, fuente = "Identificado", "Observación (apellido único)"
+            elif hallazgo["estado"] == "Observación para revisar":
+                sugerido_codigo, sugerido_nombre = hallazgo["codigo"], hallazgo["nombre"]
+                sugerido_motivo = hallazgo["motivo"]
+                if str(confirmaciones_observacion.get(str(m["id"]), "")) == sugerido_codigo:
+                    code, nombre = sugerido_codigo, sugerido_nombre
+                    r = por_codigo[code][0]
+                    cuit = r["cuit"] if r["cuit_valido"] else ""
+                    status, fuente = "Identificado", "Observación validada manualmente"
+                else:
+                    status = "Observación para revisar"
+            elif hallazgo["estado"] == "Observación ambigua":
+                status = "Observación ambigua"
+                sugerido_motivo = hallazgo["motivo"]
         mayor.at[i, "sigma_estado_mayor"] = status
         mayor.at[i, "sigma_codigo_mayor"] = code if status == "Identificado" else ""
         mayor.at[i, "sigma_nombre_mayor"] = nombre
         mayor.at[i, "sigma_cuit_mayor"] = cuit
+        mayor.at[i, "sigma_fuente_mayor"] = fuente
+        mayor.at[i, "sigma_codigo_sugerido_mayor"] = sugerido_codigo
+        mayor.at[i, "sigma_nombre_sugerido_mayor"] = sugerido_nombre
+        mayor.at[i, "sigma_motivo_sugerencia_mayor"] = sugerido_motivo
 
     sugerencias: dict[str, set[str]] = defaultdict(set)
     for r in relaciones or []:
