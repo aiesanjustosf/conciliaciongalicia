@@ -13,6 +13,7 @@ from clientes_sigma import leer_sigma, enriquecer_movimientos, resumen_sigma, cu
 import persistencia
 from lectores import ArchivoInvalido, leer_banco, leer_mayor, validar_periodo
 from reportes import generar_excel
+from diferencias import analizar_diferencias_clientes, conflicto_identidad_en_lote
 
 BASE = Path(__file__).resolve().parent
 LOGO = BASE / "assets" / "logo_aie.png"
@@ -82,7 +83,7 @@ with st.sidebar:
     st.divider()
     st.markdown("**Reglas de seguridad contable**")
     st.caption("No se concilia por monto solamente. Las coincidencias ambiguas quedan pendientes de validación.")
-    st.caption("Los archivos se procesan en la sesión; la app no utiliza una base de datos ni escribe los Excel al disco.")
+    st.caption("Los Excel se procesan en la sesión; la base PostgreSQL es opcional y solo se usa si está configurada.")
 
 # El padrón se carga una sola vez por ejecución y no se almacena en archivos locales.
 padron = None
@@ -147,7 +148,7 @@ with st.sidebar:
 if not archivo_mayor or not archivo_banco:
     st.info("Cargá los Excel de mayor y Galicia en el panel lateral. Sumá SIGMA para verificar clientes por CUIT y código.")
     st.markdown("""
-**Qué revisa esta primera versión:** coincidencias 1 a 1 por fecha, importe y sentido; coincidencias
+**Qué revisa esta versión:** coincidencias 1 a 1 por fecha, importe y sentido; coincidencias
 que requieren revisión; movimientos sin correspondencia; cargos bancarios por tipo y por día;
 control de saldos y exportación a Excel. Los asientos de pase de gastos se seleccionan manualmente.
 """)
@@ -237,20 +238,159 @@ resultado = conciliar(
     ids_pase=set(st.session_state["pase_mayor"]),
 )
 gastos = analizar_gastos(resultado, set(st.session_state["pase_mayor"]), set(st.session_state["categorias_pase"]))
+diferencias = analizar_diferencias_clientes(mayor, banco)
 
-st.subheader("Resumen de conciliación")
-r1, r2, r3, r4, r5 = st.columns(5)
-r1.metric("Conciliados 1:1", len(resultado["conciliados"]))
-r2.metric("Candidatos por revisar", len(resultado["posibles"]))
-r3.metric("Cruces ambiguos", len(resultado["ambiguos"]))
-r4.metric("Solo banco (sin cargos)", len(resultado["solo_banco"]))
-r5.metric("Solo mayor (sin pase)", len(resultado["solo_mayor"]))
-st.caption("Los cruces ambiguos cuentan relaciones candidatas, no operaciones definitivas. "
-           "Los cargos bancarios se tratan por separado y no se marcan automáticamente como conciliados.")
+delta_inicio = saldos_m["inicial"] - saldos_b["inicial"]
+delta_fin = saldos_m["final"] - saldos_b["final"]
+variacion = delta_fin - delta_inicio
+delta_movimientos = saldos_m["movimientos"] - saldos_b["movimientos"]
 
-p1, p2, p3, p4, p5, p6 = st.tabs([
-    "Conciliación 1 a 1", "Revisión manual", "Gastos bancarios", "Control de saldos", "Exportación", "Clientes SIGMA"
+resumen_general = pd.DataFrame([
+    {"Concepto": "Saldo inicial", "Banco Galicia $": saldos_b["inicial"] / 100,
+     "Mayor contable $": saldos_m["inicial"] / 100, "Diferencia $": delta_inicio / 100},
+    {"Concepto": "Movimientos netos del período", "Banco Galicia $": saldos_b["movimientos"] / 100,
+     "Mayor contable $": saldos_m["movimientos"] / 100, "Diferencia $": delta_movimientos / 100},
+    {"Concepto": "Saldo final", "Banco Galicia $": saldos_b["final"] / 100,
+     "Mayor contable $": saldos_m["final"] / 100, "Diferencia $": delta_fin / 100},
 ])
+
+r1, r2, r3, r4 = st.columns(4)
+r1.metric("Conciliados verificados", len(resultado["conciliados"]))
+r2.metric("Candidatos únicos para revisar", len(resultado["posibles"]))
+r3.metric("Cruces ambiguos", len(resultado["ambiguos"]))
+r4.metric("Sin contraparte", len(resultado["solo_banco"]) + len(resultado["solo_mayor"]))
+
+p_resumen, p0, p1, p2, p3, p4, p5, p6 = st.tabs([
+    "Resumen inicial", "Diferencias por cliente", "Conciliación", "Validación rápida", "Gastos bancarios", "Saldos", "Exportación", "Clientes SIGMA"
+])
+
+with p_resumen:
+    st.markdown("## Resumen inicial · Diferencia entre mayor y banco")
+    st.caption("Esta es la primera pantalla para ver rápidamente cuánto difiere el mayor contable respecto del resumen bancario, antes de entrar al detalle.")
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Saldo final banco", moneda(saldos_b["final"]))
+    k2.metric("Saldo final mayor", moneda(saldos_m["final"]))
+    k3.metric("Diferencia saldo final", moneda(delta_fin), help="Saldo final del mayor menos saldo final del banco.")
+    k4.metric("Diferencia generada en el período", moneda(variacion), help="Diferencia final menos diferencia inicial.")
+
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Movimientos netos banco", moneda(saldos_b["movimientos"]))
+    m2.metric("Movimientos netos mayor", moneda(saldos_m["movimientos"]))
+    m3.metric("Diferencia de movimientos netos", moneda(delta_movimientos))
+
+    if diferencias["disponible"]:
+        d1, d2, d3, d4 = st.columns(4)
+        d1.metric("Banco · clientes identificados", moneda(diferencias["total_banco"]))
+        d2.metric("Mayor · clientes identificados", moneda(diferencias["total_mayor"]))
+        d3.metric("Diferencia neta identificada", moneda(diferencias["total_banco"] - diferencias["total_mayor"]))
+        d4.metric("Clientes con diferencia", diferencias["con_diferencias"])
+
+    if variacion == 0:
+        st.success("Durante el período, el movimiento neto del mayor coincide con el del banco. Si igual existe diferencia final, probablemente provenga de partidas anteriores.")
+    else:
+        st.warning("El mayor y el banco no se movieron igual en el período. La diferencia generada en el mes requiere revisión.")
+
+    a, b = st.columns([1.15, 1])
+    with a:
+        st.markdown("### Comparación general")
+        st.dataframe(
+            resumen_general.style.format({
+                "Banco Galicia $": lambda v: moneda(int(round(v * 100))),
+                "Mayor contable $": lambda v: moneda(int(round(v * 100))),
+                "Diferencia $": lambda v: moneda(int(round(v * 100))),
+            }),
+            use_container_width=True,
+            hide_index=True,
+        )
+        st.caption("La columna Diferencia muestra siempre: mayor contable menos banco.")
+    with b:
+        st.markdown("### Qué revisar primero")
+        if diferencias["disponible"] and not diferencias["por_cliente"].empty:
+            top_diff = diferencias["por_cliente"].loc[diferencias["por_cliente"]["Diferencia $"] != 0].head(10).copy()
+            if top_diff.empty:
+                st.success("No hay diferencias de importes por cliente en los registros identificados con SIGMA.")
+            else:
+                st.dataframe(
+                    top_diff.style.format({
+                        "Banco $": lambda v: moneda(int(round(v * 100))),
+                        "Mayor $": lambda v: moneda(int(round(v * 100))),
+                        "Diferencia $": lambda v: moneda(int(round(v * 100))),
+                    }),
+                    use_container_width=True,
+                    hide_index=True,
+                    height=min(420, max(180, 37 * (len(top_diff) + 1))),
+                )
+                st.caption("Top 10 diferencias por cliente, ordenadas por magnitud.")
+        else:
+            st.info("Si cargás SIGMA, acá vas a ver primero los clientes con mayores diferencias de importe.")
+
+    if gastos["imputado"]:
+        st.info(f"Control del pase de gastos bancarios: banco {moneda(gastos['total_b'])} · mayor {moneda(gastos['total_m'])} · diferencia {moneda(gastos['diferencia'])}.")
+    else:
+        st.info("Todavía no se seleccionó un pase de gastos bancarios del mayor. Cuando lo hagas, su diferencia aparecerá también en este resumen inicial.")
+
+    st.caption("Este resumen no reemplaza la conciliación detallada. Sirve para ver enseguida si la diferencia principal está en saldos, en movimientos del período, en clientes identificados o en el pase de gastos.")
+
+with p0:
+    st.markdown("#### Dónde están las diferencias de importes")
+    if not diferencias["disponible"]:
+        st.info("Para comparar importes por cliente, cargá el listado SIGMA. Sin SIGMA sigue disponible la conciliación habitual.")
+    else:
+        st.caption("Compara los créditos bancarios identificados por CUIT con los débitos del mayor identificados por código SIGMA, agrupados por cliente. Los importes pueden corresponder a varios movimientos.")
+        t1, t2, t3, t4 = st.columns(4)
+        t1.metric("Banco · clientes identificados", moneda(diferencias["total_banco"]))
+        t2.metric("Mayor · clientes identificados", moneda(diferencias["total_mayor"]))
+        t3.metric("Diferencia neta identificada", moneda(diferencias["total_banco"] - diferencias["total_mayor"]))
+        t4.metric("Clientes con importes distintos", diferencias["con_diferencias"])
+        st.caption("Sin cliente SIGMA unívoco: créditos bancarios " + moneda(diferencias["sin_identificar_banco"]) + " · débitos del mayor " + moneda(diferencias["sin_identificar_mayor"]) + ". Esos importes quedan fuera de la comparación por cliente.")
+        st.info("IMPORTANTE: que el total de un cliente coincida no significa que cada movimiento esté conciliado. Las diferencias por día pueden obedecer a distintas fechas de registración.")
+        vista_agrupada = st.radio("Agrupar la comparación", ["Por cliente (mes completo)", "Por cliente y día"], horizontal=True)
+        solo_distintos = st.checkbox("Mostrar solamente importes con diferencia", value=True, key="solo_distintos")
+        filtro_texto = st.text_input("Buscar cliente o código SIGMA", placeholder="Código, nombre o parte del nombre", key="filtro_diferencia")
+        tabla_base = diferencias["por_cliente"] if vista_agrupada == "Por cliente (mes completo)" else diferencias["por_dia"]
+        tabla_filtrada = tabla_base.copy()
+        if solo_distintos:
+            tabla_filtrada = tabla_filtrada.loc[tabla_filtrada["Diferencia $"] != 0].copy()
+        if filtro_texto.strip():
+            filtro = filtro_texto.strip()
+            tabla_filtrada = tabla_filtrada.loc[
+                tabla_filtrada["Código SIGMA"].astype(str).str.contains(filtro, case=False, regex=False) |
+                tabla_filtrada["Cliente"].astype(str).str.contains(filtro, case=False, regex=False)
+            ].copy()
+        st.caption(f"{len(tabla_filtrada):,} registros visibles".replace(",", "."))
+        if tabla_filtrada.empty:
+            st.success("No hay diferencias de importes con los filtros actuales.")
+        else:
+            st.dataframe(tabla_filtrada.style.format({
+                "Banco $": lambda v: moneda(int(round(v * 100))),
+                "Mayor $": lambda v: moneda(int(round(v * 100))),
+                "Diferencia $": lambda v: moneda(int(round(v * 100))),
+            }), use_container_width=True, hide_index=True, height=min(530, max(180, 37 * (len(tabla_filtrada) + 1))))
+        if not diferencias["por_cliente"].empty:
+            st.divider()
+            st.markdown("#### Consultar los movimientos de un cliente")
+            opciones_cliente = diferencias["por_cliente"].loc[diferencias["por_cliente"]["Diferencia $"] != 0]
+            if opciones_cliente.empty:
+                opciones_cliente = diferencias["por_cliente"]
+            codigos_opciones = opciones_cliente["Código SIGMA"].tolist()
+            etiquetas_codigos = dict(zip(opciones_cliente["Código SIGMA"], opciones_cliente["Cliente"]))
+            codigo_seleccionado = st.selectbox("Cliente", options=codigos_opciones,
+                                               format_func=lambda c: f"{c} · {etiquetas_codigos.get(c, '')}",
+                                               key="cliente_diferencias")
+            detalle_b = banco.loc[(banco["monto"] > 0) & banco["sigma_codigo_banco"].eq(codigo_seleccionado)].copy()
+            detalle_m = mayor.loc[(mayor["monto"] > 0) & mayor["sigma_codigo_mayor"].eq(codigo_seleccionado)].copy()
+            detalle_b["Importe $"] = detalle_b["monto"] / 100
+            detalle_m["Importe $"] = detalle_m["monto"] / 100
+            cb, cm = st.columns(2)
+            with cb:
+                st.markdown(f"**Banco: {moneda(int(detalle_b['monto'].sum()))}**")
+                ver_tabla(detalle_b.rename(columns={"fecha_op": "Fecha", "descripcion_banco": "Descripción", "nombre_banco": "Ordenante", "fila_excel": "Fila Excel"})[["Fecha", "Importe $", "Ordenante", "Descripción", "Fila Excel"]], "Sin créditos bancarios identificados para el cliente.")
+            with cm:
+                st.markdown(f"**Mayor: {moneda(int(detalle_m['monto'].sum()))}**")
+                ver_tabla(detalle_m.rename(columns={"fecha_op": "Fecha", "fila_excel": "Fila Excel", "observacion": "Observación"})[["Fecha", "Importe $", "Observación", "Asiento", "Fila Excel"]], "Sin débitos contables identificados para el cliente.")
+        with st.expander("Movimientos sin identificación SIGMA (fuera de la comparación)"):
+            ver_tabla(diferencias["sin_identificar"], "Todos los movimientos de ingreso/debe están identificados.")
+        st.caption("Este tablero es un control por montos. No realiza ni certifica una conciliación automática de movimientos agregados.")
 
 with p1:
     st.markdown("#### Conciliados automáticamente o aprobados")
@@ -266,53 +406,96 @@ with p1:
             "no se confunden con operaciones de proveedores o cobros.")
 
 with p2:
-    st.markdown("#### Candidatos de conciliación")
-    st.caption("Los importes y signos coinciden, con fechas iguales o dentro de ±2 días. "
-               "Si está cargado SIGMA, CUIT y código de cuenta deben corresponder inequívocamente "
-               "para aceptar una coincidencia automática.")
-    st.markdown("**Coincidencias pendientes con un único candidato**")
-    ver_tabla(resultado["posibles"], "No hay candidatos individuales pendientes.")
-    st.markdown("**Coincidencias ambiguas o importes repetidos**")
-    ver_tabla(resultado["ambiguos"], "No hay relaciones ambiguas detectadas.")
-    candidatos = resultado["candidatos"]
-    if not candidatos.empty:
-        st.divider()
-        st.markdown("#### Aprobar una coincidencia después de revisarla")
-        # Distintas relaciones posibles, sin descartar coincidencias ambiguas.
-        opciones = list(candidatos.index)
-        def describir_candidato(i: int) -> str:
-            r = candidatos.loc[i]
-            return (f"Banco fila {r['Fila banco']} → Mayor fila {r['Fila mayor']} | "
-                    f"{moneda(int(round(float(r['Importe $']) * 100)))} | "
-                    f"{str(r['Ordenante banco'])[:30]}")
-        fila_elegida = st.selectbox("Operación para validar", options=opciones, format_func=describir_candidato)
-        registro = candidatos.loc[fila_elegida]
-        st.caption(f"**Motivo de revisión:** {registro['Motivo']}")
-        vincular_tercero = False
-        if padron is not None and cuit_valido(registro.get("CUIT/CUIL banco", "")) and str(registro.get("Código cuenta mayor", "")):
-            vincular_tercero = st.checkbox(
-                "Recordar este pagador como posible tercero del cliente SIGMA para próximos períodos "
-                "(solo sugerencia, nunca conciliación automática)", value=False)
-        if st.button("Confirmar vinculación manual", icon="✅"):
-            pareja = (registro["ID banco"], registro["ID mayor"])
-            st.session_state["aprobaciones_manuales"].append(pareja)
-            if vincular_tercero:
-                nuevo = {"cuit_pagador": str(registro["CUIT/CUIL banco"]),
-                         "codigo_cliente": codigo_cliente(registro["Código cuenta mayor"]),
-                         "origen": f"Validado manualmente en {periodo}"}
-                if nuevo["codigo_cliente"] in set(padron["codigo"]):
-                    existentes = st.session_state["relaciones_pagador"]
-                    if not any(x["cuit_pagador"] == nuevo["cuit_pagador"] and
-                               x["codigo_cliente"] == nuevo["codigo_cliente"] for x in existentes):
-                        existentes.append(nuevo)
-                        if persistencia.configurada():
-                            try:
-                                persistencia.guardar_relacion(nuevo["cuit_pagador"], nuevo["codigo_cliente"])
-                            except Exception as err:
-                                st.error(f"Coincidencia confirmada, pero no se guardó la relación permanente: {err}")
-            st.rerun()
+    st.markdown("#### Validación rápida de candidatos")
+    st.caption("Los movimientos seguros siguen conciliándose automáticamente. En esta pantalla podés revisar varios candidatos únicos juntos y confirmar solamente los seleccionados.")
+    candidatos_unicos = resultado["posibles"].copy()
+    if candidatos_unicos.empty:
+        st.success("No quedan candidatos únicos pendientes de revisión.")
+    else:
+        candidatos_unicos["Conflicto SIGMA"] = candidatos_unicos.apply(conflicto_identidad_en_lote, axis=1)
+        elegibles = candidatos_unicos.loc[~candidatos_unicos["Conflicto SIGMA"]].copy()
+        rechazados = candidatos_unicos.loc[candidatos_unicos["Conflicto SIGMA"]].copy()
+        if not rechazados.empty:
+            st.warning(f"{len(rechazados)} cruces tienen CUIT/códigos SIGMA diferentes: no se permite confirmarlos en lote; revisalos individualmente como pagos de terceros.")
+        busqueda = st.text_input("Buscar entre candidatos únicos", placeholder="Cliente, ordenante, número de asiento, CUIT...", key="buscar_lote")
+        if busqueda.strip():
+            campo = elegibles[["Ordenante banco", "Cuenta asociada", "CUIT/CUIL banco", "Código cuenta mayor", "Asiento"]].fillna("").astype(str).agg(" ".join, axis=1)
+            elegibles = elegibles.loc[campo.str.contains(busqueda.strip(), case=False, regex=False)]
+        st.caption(f"{len(elegibles)} candidatos únicos visibles · ninguno está confirmado por defecto")
+        marcar_visibles = st.checkbox(
+            "Marcar en bloque los candidatos visibles que ya revisé",
+            value=False, key=f"marcar_visibles_{llave}_{len(st.session_state['aprobaciones_manuales'])}", help="La selección no valida los datos por sí sola. Revisá la tabla antes de confirmar."
+        )
+        if marcar_visibles:
+            st.warning("Esta selección abarca TODOS los candidatos únicos visibles, pero no certifica su identidad. "
+                       "Confirmá solamente cuando hayas revisado que las operaciones corresponden.")
+        if not elegibles.empty:
+            tabla_lote = elegibles[["Fila banco", "Fecha banco", "Ordenante banco", "CUIT/CUIL banco", "Fila mayor", "Fecha mayor", "Cuenta asociada", "Asiento", "Importe $", "Motivo", "ID banco", "ID mayor"]].copy()
+            tabla_lote.insert(0, "Confirmar", marcar_visibles)
+            editada = st.data_editor(tabla_lote, hide_index=True, use_container_width=True,
+                column_order=["Confirmar", "Fecha banco", "Ordenante banco", "CUIT/CUIL banco", "Fecha mayor", "Cuenta asociada", "Asiento", "Importe $", "Motivo", "Fila banco", "Fila mayor"],
+                disabled=[c for c in tabla_lote.columns if c != "Confirmar"],
+                column_config={"Confirmar": st.column_config.CheckboxColumn("Validar", help="Seleccionar solo después de revisar la coincidencia")},
+                key=f"lote_{llave}_{len(st.session_state['aprobaciones_manuales'])}_{int(marcar_visibles)}")
+            elegidas = editada.loc[editada["Confirmar"] == True]
+            confirmacion_lote = st.checkbox(
+                "Verifiqué las operaciones seleccionadas y autorizo su vinculación contable",
+                value=False, key=f"confirmacion_revision_lote_{llave}_{len(st.session_state['aprobaciones_manuales'])}"
+            )
+            if st.button(f"Confirmar {len(elegidas)} coincidencia(s) seleccionada(s)",
+                         disabled=elegidas.empty or not confirmacion_lote, type="primary", key="confirmar_lote"):
+                actuales = list(st.session_state["aprobaciones_manuales"])
+                nuevas = list(zip(elegidas["ID banco"], elegidas["ID mayor"]))
+                # Los candidatos únicos no comparten ID; segunda validación por seguridad.
+                ids_b = [b for b, _ in nuevas]
+                ids_m = [m for _, m in nuevas]
+                if len(ids_b) != len(set(ids_b)) or len(ids_m) != len(set(ids_m)):
+                    st.error("Hay IDs repetidos en la selección. No se aplicó ninguna confirmación.")
+                else:
+                    st.session_state["aprobaciones_manuales"] = actuales + [x for x in nuevas if x not in actuales]
+                    st.rerun()
+        with st.expander("Ver candidatos únicos con conflicto SIGMA"):
+            ver_tabla(rechazados, "Sin conflictos SIGMA entre los candidatos únicos.")
+
+    with st.expander("Casos ambiguos y pagos de terceros · Revisión individual"):
+        st.caption("Un monto duplicado o un pagador diferente no se valida en bloque. Podés confirmarlo individualmente si verificás la documentación.")
+        ver_tabla(resultado["ambiguos"], "No hay candidatos ambiguos.")
+        candidatos = resultado["candidatos"]
+        if not candidatos.empty:
+            opciones = list(candidatos.index)
+            def describir_candidato(i: int) -> str:
+                r = candidatos.loc[i]
+                return (f"Banco fila {r['Fila banco']} → Mayor fila {r['Fila mayor']} | "
+                        f"{moneda(int(round(float(r['Importe $']) * 100)))} | "
+                        f"{str(r['Ordenante banco'])[:30]}")
+            fila_elegida = st.selectbox("Operación para validar excepcionalmente", options=opciones, format_func=describir_candidato)
+            registro = candidatos.loc[fila_elegida]
+            st.caption(f"**Motivo de revisión:** {registro['Motivo']}")
+            vincular_tercero = False
+            if padron is not None and cuit_valido(registro.get("CUIT/CUIL banco", "")) and str(registro.get("Código cuenta mayor", "")):
+                vincular_tercero = st.checkbox(
+                    "Recordar este pagador como posible tercero del cliente SIGMA para próximos períodos "
+                    "(solo sugerencia, nunca conciliación automática)", value=False)
+            if st.button("Confirmar caso excepcional", icon="✅"):
+                pareja = (registro["ID banco"], registro["ID mayor"])
+                st.session_state["aprobaciones_manuales"].append(pareja)
+                if vincular_tercero:
+                    nuevo = {"cuit_pagador": str(registro["CUIT/CUIL banco"]),
+                             "codigo_cliente": codigo_cliente(registro["Código cuenta mayor"]),
+                             "origen": f"Validado manualmente en {periodo}"}
+                    if nuevo["codigo_cliente"] in set(padron["codigo"]):
+                        existentes = st.session_state["relaciones_pagador"]
+                        if not any(x["cuit_pagador"] == nuevo["cuit_pagador"] and
+                                   x["codigo_cliente"] == nuevo["codigo_cliente"] for x in existentes):
+                            existentes.append(nuevo)
+                            if persistencia.configurada():
+                                try:
+                                    persistencia.guardar_relacion(nuevo["cuit_pagador"], nuevo["codigo_cliente"])
+                                except Exception as err:
+                                    st.error(f"Coincidencia confirmada, pero no se guardó la relación permanente: {err}")
+                st.rerun()
     if st.session_state["aprobaciones_manuales"]:
-        st.caption(f"Vinculaciones manuales registradas en esta sesión: {len(resultado['aprobaciones_aceptadas'])} válidas.")
+        st.caption(f"Validaciones manuales aceptadas: {len(resultado['aprobaciones_aceptadas'])}")
         if st.button("Deshacer la última confirmación", icon="↩️"):
             st.session_state["aprobaciones_manuales"].pop()
             st.rerun()
@@ -371,7 +554,8 @@ with p5:
     st.markdown("Incluye resumen, saldos, conciliados, pendientes, cargos bancarios, "
                 "pase contable, identificación SIGMA y padrón con errores de CUIT.")
     archivo_resultados = generar_excel(resultado, gastos, saldos_m, saldos_b, periodo,
-                                     padron=padron, relaciones=st.session_state.get("relaciones_pagador", []))
+                                     padron=padron, relaciones=st.session_state.get("relaciones_pagador", []),
+                                     diferencias_clientes=diferencias)
     st.download_button(
         "Descargar conciliación en Excel", archivo_resultados,
         file_name=f"Control_Conciliacion_Pastor_Galicia_{periodo.replace('/', '-')}.xlsx",

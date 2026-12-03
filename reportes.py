@@ -17,7 +17,8 @@ def _exportable(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def generar_excel(result: dict, gastos: dict, saldos_m: dict, saldos_b: dict, periodo: str,
-                  padron: pd.DataFrame | None = None, relaciones: list[dict] | None = None) -> bytes:
+                  padron: pd.DataFrame | None = None, relaciones: list[dict] | None = None,
+                  diferencias_clientes: dict | None = None) -> bytes:
     diferencia_saldos = (saldos_m["final"] - saldos_b["final"]) / 100
     inicial = (saldos_m["inicial"] - saldos_b["inicial"]) / 100
     variacion = diferencia_saldos - inicial
@@ -43,6 +44,16 @@ def generar_excel(result: dict, gastos: dict, saldos_m: dict, saldos_b: dict, pe
         ("Control aritmético banco, centavos", saldos_b["control"]),
         ("Control aritmético mayor, centavos", saldos_m["control"]),
     ], columns=["Indicador", "Valor"])
+    if diferencias_clientes and diferencias_clientes.get("disponible"):
+        resumen = pd.concat([resumen, pd.DataFrame([
+            ("Diferencias por cliente SIGMA (cantidad)", diferencias_clientes["con_diferencias"]),
+            ("Banco identificado SIGMA (créditos) $", diferencias_clientes["total_banco"] / 100),
+            ("Mayor identificado SIGMA (Debe) $", diferencias_clientes["total_mayor"] / 100),
+            ("Diferencia neta identificada por SIGMA $",
+             (diferencias_clientes["total_banco"] - diferencias_clientes["total_mayor"]) / 100),
+            ("Banco sin identificación SIGMA (créditos) $", diferencias_clientes["sin_identificar_banco"] / 100),
+            ("Mayor sin identificación SIGMA (Debe) $", diferencias_clientes["sin_identificar_mayor"] / 100),
+        ], columns=["Indicador", "Valor"])], ignore_index=True)
     saldos = pd.DataFrame([
         ("Banco Galicia", saldos_b["inicial"] / 100, saldos_b["movimientos"] / 100,
          saldos_b["final"] / 100, saldos_b["control"] / 100),
@@ -62,6 +73,10 @@ def generar_excel(result: dict, gastos: dict, saldos_m: dict, saldos_b: dict, pe
         "Los asientos de pase son seleccionados explícitamente por el operador; no se presupone el pase.",
         "El control de saldos no elimina partidas conciliatorias de meses anteriores.",
         "Los datos originales del banco y mayor no se modifican. La fila Excel permite auditoría.",
+        "El panel de diferencias por cliente compara importes agrupados del período, no confirma correspondencia de operaciones individuales.",
+        "El panel por día puede mostrar diferencias por fechas de acreditación distintas; revisar antes de concluir un error.",
+        "Se muestran por separado los ingresos bancarios y débitos del mayor que no cuentan con identificación SIGMA inequívoca.",
+        "La validación en bloque solo se ejecuta cuando el operador marca expresamente candidatos únicos sin conflicto de códigos SIGMA.",
         "El reporte es una propuesta de conciliación para revisión contable, no una registración automática.",
     ]})
     datos = {
@@ -78,6 +93,10 @@ def generar_excel(result: dict, gastos: dict, saldos_m: dict, saldos_b: dict, pe
         "Pase Mayor": gastos["detalle_mayor"],
         "Reglas": reglas,
     }
+    if diferencias_clientes and diferencias_clientes.get("disponible"):
+        datos["Diferencias Clientes"] = diferencias_clientes["por_cliente"]
+        datos["Diferencias Dia"] = diferencias_clientes["por_dia"]
+        datos["Sin identificar"] = diferencias_clientes["sin_identificar"]
     if padron is not None:
         datos["Clientes SIGMA"] = padron[["codigo", "nombre", "cuit", "comercio", "estado", "fila_sigma"]].rename(
             columns={"codigo": "Código", "nombre": "Nombre", "cuit": "CUIT/CUIL", "comercio": "Comercio",

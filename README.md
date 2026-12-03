@@ -1,4 +1,4 @@
-# CONTROL CONCILIACIÓN PASTOR — V2 SIGMA
+# CONTROL CONCILIACIÓN PASTOR — V2.1 · PANEL DE DIFERENCIAS + SIGMA
 
 Aplicación interna de AIE para conciliar un mayor contable de Banco Galicia con el resumen bancario **ya procesado en Excel** y utilizar un tercer archivo, el **Listado de clientes SIGMA**, como base maestra de identificación.
 
@@ -38,6 +38,21 @@ La aplicación detecta automáticamente las hojas y encabezados, valida el mes d
 - Si el pagador bancario es un tercero respecto del cliente del mayor, **marca la operación como candidata** para aprobación; una confirmación anterior del tercero sirve solo como sugerencia, no como validación de futuros pagos.
 - Mantiene el control de saldos y el pase agrupado de comisiones, SIRCREB, IVA, percepciones, Ley 25.413, sellos e intereses, sin asignar indiscriminadamente todos los `GAST` del mayor.
 - Exporta Excel con conciliados, candidatos, ambiguos, saldos, cargos, base SIGMA, problemas de CUIT y relaciones aprendidas.
+
+## Novedades V2.1 — Visión de diferencias y validación por lote
+
+Se mantienen los lectores, el motor contable, los controles de gastos agrupados, la identificación SIGMA y la base PostgreSQL opcional de V2.
+
+La primera pantalla de resultados ofrece:
+
+- **Diferencia de saldos finales** (mayor menos banco), **diferencia generada en el mes** (variación de la diferencia de saldos respecto del inicio), **diferencia del pase de gastos** cuando se configuró, y cantidad de **clientes con diferencia de importes**.
+- Pestaña **Diferencias por cliente**: suma de créditos bancarios vinculados a CUIT válido y único SIGMA frente a los débitos del mayor con código SIGMA unívoco. Muestra columnas Banco, Mayor, Diferencia, cantidad de movimientos y estado. Ordena por magnitud de diferencia. Filtro solo distintos, por nombre/código y por mes o día.
+- Detalle para cualquier cliente con ambas listas de movimientos y sus filas de origen, incluso si se realizaron varias transferencias a un mismo cliente.
+- **Sin identificación SIGMA** separado con su total, para no adjudicar automáticamente importes a clientes desconocidos.
+- Pestaña **Validación rápida**: seleccionar varias filas en una tabla y confirmarlas de una sola vez. También permite marcar todos los candidatos únicos que estén visibles tras el filtro; esto requiere confirmación expresa de que fueron revisados. No confirma por defecto, no permite pagos con dos códigos SIGMA inequívocos pero distintos ni cruces ambiguos/duplicados; estos se tratan individualmente.
+- Exportación Excel agrega `Diferencias Clientes`, `Diferencias Dia` y `Sin identificar`, con trazabilidad al original.
+
+**Cuidado contable:** el panel compara *importes agregados por cliente*. Un importe mensual igual puede ocultar movimientos distintos; y una diferencia por día puede deberse al desfase de registración. Por lo tanto `Importes iguales` no convierte los movimientos en conciliados. La conciliación 1 a 1 sigue usando sus controles anteriores. El total bancario de ingresos sin CUIT y los asientos sin código están expresamente fuera de la comparación identificada.
 
 ## Cómo conservar la base entre períodos
 
@@ -90,7 +105,8 @@ python -m unittest discover -s tests -v
 - `app.py`: interfaz Streamlit y control manual.
 - `lectores.py`: lectores de mayor y Galicia y controles de saldos.
 - `clientes_sigma.py`: lector y validación del padrón, enriquecimiento por identidad, y recuperación de relaciones CSV.
-- `conciliador.py`: reglas de conciliación, candidatos y pase de gastos.
+- `conciliador.py`: reglas de conciliación, candidatos y pase de gastos (sin cambios).
+- `diferencias.py`: agregaciones monetarias por cliente y fecha para el tablero, sin alterar el motor.
 - `persistencia.py`: PostgreSQL **opcional**; sin conexión la app funciona en modo temporal.
 - `reportes.py`: exportación Excel.
 - `tests/`: pruebas reproducibles.
