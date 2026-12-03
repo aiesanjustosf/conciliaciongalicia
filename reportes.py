@@ -9,16 +9,24 @@ from openpyxl.utils import get_column_letter
 def _exportable(df: pd.DataFrame) -> pd.DataFrame:
     if df is None or df.empty:
         return pd.DataFrame({"Información": ["Sin movimientos en esta categoría"]})
-    return df.copy()
+    df = df.copy()
+    # Evita que un texto importado se ejecute como fórmula en Excel.
+    for columna in df.select_dtypes(include=["object", "string"]).columns:
+        df[columna] = df[columna].map(lambda x: "'" + x if isinstance(x, str) and x.lstrip().startswith(("=", "+", "@")) else x)
+    return df
 
 
-def generar_excel(result: dict, gastos: dict, saldos_m: dict, saldos_b: dict, periodo: str) -> bytes:
+def generar_excel(result: dict, gastos: dict, saldos_m: dict, saldos_b: dict, periodo: str,
+                  padron: pd.DataFrame | None = None, relaciones: list[dict] | None = None) -> bytes:
     diferencia_saldos = (saldos_m["final"] - saldos_b["final"]) / 100
     inicial = (saldos_m["inicial"] - saldos_b["inicial"]) / 100
     variacion = diferencia_saldos - inicial
+    sigma_c = result["conciliados"]["Motivo"].str.contains("CUIT bancario vinculado por SIGMA", na=False).sum() if not result["conciliados"].empty else 0
     resumen = pd.DataFrame([
         ("Período", periodo),
         ("Conciliaciones automáticas y aprobadas", len(result["conciliados"])),
+        ("Conciliadas automáticamente por CUIT y código SIGMA", int(sigma_c)),
+        ("Clientes SIGMA cargados", len(padron) if padron is not None else 0),
         ("Candidatos por revisar", len(result["posibles"])),
         ("Cruces ambiguos", len(result["ambiguos"])),
         ("Solo banco (sin cargos identificados)", len(result["solo_banco"])),
@@ -43,7 +51,9 @@ def generar_excel(result: dict, gastos: dict, saldos_m: dict, saldos_b: dict, pe
     ], columns=["Origen", "Saldo inicial $", "Movimientos netos $", "Saldo final $", "Error secuencia $"])
     reglas = pd.DataFrame({"Criterio y alcance": [
         "Cruce automático conservador: fecha exacta, importe exacto en centavos y mismo sentido.",
-        "Para conciliar automáticamente se exige un único candidato en cada origen y nombre compatible.",
+        "Para conciliar automáticamente se exige un único candidato en cada origen y, si hay SIGMA, identidad por CUIT y código de cuenta.",
+        "CUIT repetido entre cuentas, CUIT inválido o código duplicado: jamás se acepta como identificación inequívoca.",
+        "Relaciones de pagadores confirmadas en otro período: siempre son sugerencias, nunca conciliación automática.",
         "Nombres del banco pueden estar truncados. Se requieren al menos dos tokens significativos coincidentes.",
         "Si cuenta asociada y ordenante difieren, se marca para revisión aunque coincida observación.",
         "Candidatos: importe y sentido exactos, fechas con distancia hasta dos días, sin conciliación automática.",
@@ -68,6 +78,13 @@ def generar_excel(result: dict, gastos: dict, saldos_m: dict, saldos_b: dict, pe
         "Pase Mayor": gastos["detalle_mayor"],
         "Reglas": reglas,
     }
+    if padron is not None:
+        datos["Clientes SIGMA"] = padron[["codigo", "nombre", "cuit", "comercio", "estado", "fila_sigma"]].rename(
+            columns={"codigo": "Código", "nombre": "Nombre", "cuit": "CUIT/CUIL", "comercio": "Comercio",
+                     "estado": "Validación", "fila_sigma": "Fila origen"})
+        datos["Problemas SIGMA"] = datos["Clientes SIGMA"].loc[padron["estado"].ne("CUIT válido único").values]
+    if relaciones:
+        datos["Relac pagadores"] = pd.DataFrame(relaciones)
     destino = BytesIO()
     with pd.ExcelWriter(destino, engine="openpyxl", datetime_format="DD/MM/YYYY", date_format="DD/MM/YYYY") as writer:
         for hoja, df in datos.items():

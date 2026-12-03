@@ -9,6 +9,8 @@ import streamlit as st
 from PIL import Image
 
 from conciliador import CATEGORIAS_GASTOS, analizar_gastos, conciliar, sugerido_como_pase
+from clientes_sigma import leer_sigma, enriquecer_movimientos, resumen_sigma, cuit_valido, codigo_cliente, leer_relaciones_csv
+import persistencia
 from lectores import ArchivoInvalido, leer_banco, leer_mayor, validar_periodo
 from reportes import generar_excel
 
@@ -68,14 +70,82 @@ with st.sidebar:
     st.subheader("Archivos de trabajo")
     archivo_mayor = st.file_uploader("1. Mayor contable (Excel)", type=["xlsx"], key="mayor_uploader")
     archivo_banco = st.file_uploader("2. Resumen Galicia procesado (Excel)", type=["xlsx"], key="banco_uploader")
-    st.caption("Cargá el Excel generado por tu procesador Galicia; no hace falta subir el PDF.")
+    archivo_sigma = st.file_uploader("3. Listado de clientes SIGMA (Excel)", type=["xlsx"], key="sigma_uploader")
+    st.caption("Formato SIGMA: Cuenta, Nombre, CUIT y Comercio. Conserva los códigos con ceros iniciales.")
+    st.caption("Subí el Excel de Galicia procesado; el PDF no es necesario.")
+    archivo_relaciones = st.file_uploader("Relaciones de pagadores anteriores (opcional, CSV)",
+                                         type=["csv"], key="relaciones_uploader")
+    if persistencia.configurada():
+        st.success("Base permanente PostgreSQL configurada")
+    else:
+        st.caption("Modo temporal: subí SIGMA en cada nueva sesión. Para guardar la base entre períodos, configurá DATABASE_URL (ver README).")
     st.divider()
     st.markdown("**Reglas de seguridad contable**")
     st.caption("No se concilia por monto solamente. Las coincidencias ambiguas quedan pendientes de validación.")
     st.caption("Los archivos se procesan en la sesión; la app no utiliza una base de datos ni escribe los Excel al disco.")
 
+# El padrón se carga una sola vez por ejecución y no se almacena en archivos locales.
+padron = None
+if archivo_sigma is not None:
+    try:
+        padron = leer_sigma(archivo_sigma.getvalue())
+    except ArchivoInvalido as err:
+        st.error(f"El archivo SIGMA no se pudo utilizar: {err}")
+        st.stop()
+    except Exception as err:
+        st.error(f"No se pudo abrir SIGMA: {err}")
+        st.stop()
+elif persistencia.configurada():
+    try:
+        guardado = persistencia.cargar_padron()
+        padron = None if guardado.empty else guardado
+    except Exception as err:
+        st.warning(f"No se pudo consultar la base permanente: {err}. Podés subir el Excel SIGMA manualmente.")
+
+if "relaciones_pagador" not in st.session_state:
+    st.session_state["relaciones_pagador"] = []
+    if persistencia.configurada():
+        try:
+            st.session_state["relaciones_pagador"] = persistencia.cargar_relaciones()
+        except Exception as err:
+            st.warning(f"No fue posible leer las relaciones guardadas: {err}")
+
+if archivo_relaciones is not None:
+    csv_bytes = archivo_relaciones.getvalue()
+    csv_hash = hashlib.sha256(csv_bytes).hexdigest()
+    if st.session_state.get("relaciones_hash") != csv_hash:
+        try:
+            importadas = leer_relaciones_csv(csv_bytes)
+            existentes = st.session_state["relaciones_pagador"]
+            ya = {(x["cuit_pagador"], x["codigo_cliente"]) for x in existentes}
+            for r in importadas:
+                k = (r["cuit_pagador"], r["codigo_cliente"])
+                if k not in ya:
+                    existentes.append(r)
+                    ya.add(k)
+            st.session_state["relaciones_hash"] = csv_hash
+        except ArchivoInvalido as err:
+            st.error(f"Relaciones anteriores: {err}")
+
+with st.sidebar:
+    if padron is not None:
+        stats_sigma = resumen_sigma(padron)
+        st.info(f"SIGMA cargado: {stats_sigma['registros']:,} registros · "
+                f"{stats_sigma['cuit_validos']:,} CUIT válidos".replace(",", "."))
+        if persistencia.configurada() and archivo_sigma is not None:
+            if st.button("Guardar / actualizar base permanente SIGMA"):
+                try:
+                    n = persistencia.guardar_padron(padron)
+                    st.success(f"Se guardaron {n} clientes. La importación reemplaza el padrón anterior.")
+                except Exception as err:
+                    st.error(f"No se guardó la base: {err}")
+        elif archivo_sigma is not None:
+            st.caption("La base funciona en esta sesión; no queda guardada de forma permanente en Streamlit Cloud.")
+    else:
+        st.warning("Sin SIGMA: se aplican las reglas conservadoras de nombres de V1.")
+
 if not archivo_mayor or not archivo_banco:
-    st.info("Cargá los dos archivos Excel en el panel lateral para comenzar.")
+    st.info("Cargá los Excel de mayor y Galicia en el panel lateral. Sumá SIGMA para verificar clientes por CUIT y código.")
     st.markdown("""
 **Qué revisa esta primera versión:** coincidencias 1 a 1 por fecha, importe y sentido; coincidencias
 que requieren revisión; movimientos sin correspondencia; cargos bancarios por tipo y por día;
@@ -86,12 +156,17 @@ control de saldos y exportación a Excel. Los asientos de pase de gastos se sele
 
 contenido_m = archivo_mayor.getvalue()
 contenido_b = archivo_banco.getvalue()
-llave = hashlib.sha256(contenido_m + b":" + contenido_b).hexdigest()[:20]
+huella_sigma = (padron[["codigo", "nombre", "cuit"]].to_csv(index=False).encode("utf-8")
+                if padron is not None else b"SIN-SIGMA")
+llave = hashlib.sha256(contenido_m + b":" + contenido_b + b":" + huella_sigma).hexdigest()[:20]
 
 try:
     mayor, saldos_m = leer_mayor(contenido_m)
     banco, saldos_b = leer_banco(contenido_b)
     periodo = validar_periodo(mayor, banco)
+    if padron is not None:
+        mayor, banco = enriquecer_movimientos(mayor, banco, padron,
+                                              st.session_state.get("relaciones_pagador", []))
 except ArchivoInvalido as err:
     st.error(str(err))
     st.stop()
@@ -113,6 +188,15 @@ if st.session_state.get("llave_archivos") != llave:
     st.session_state["procesado"] = False
 
 st.success(f"Archivos validados · Período **{periodo}** · Banco: {len(banco):,} movimientos · Mayor: {len(mayor):,} movimientos".replace(",", "."))
+if padron is not None:
+    datos_sig = resumen_sigma(padron)
+    st.markdown("#### Identificación de clientes por SIGMA")
+    c_s1, c_s2, c_s3, c_s4 = st.columns(4)
+    c_s1.metric("Clientes importados", f"{datos_sig['registros']:,}".replace(",", "."))
+    c_s2.metric("CUIT/CUIL válidos", f"{datos_sig['cuit_validos']:,}".replace(",", "."))
+    c_s3.metric("CUIT compartidos", datos_sig["cuit_compartidos"])
+    c_s4.metric("Asientos con código SIGMA", int(mayor["sigma_estado_mayor"].eq("Identificado").sum()))
+    st.caption("Los CUIT compartidos, códigos duplicados y pagos por terceros no habilitan conciliación automática.")
 
 with st.expander("Configurar el pase de gastos bancarios del mayor", expanded=False):
     st.markdown("En algunos sistemas, las comisiones, percepciones, SIRCREB e impuestos se registran "
@@ -164,8 +248,8 @@ r5.metric("Solo mayor (sin pase)", len(resultado["solo_mayor"]))
 st.caption("Los cruces ambiguos cuentan relaciones candidatas, no operaciones definitivas. "
            "Los cargos bancarios se tratan por separado y no se marcan automáticamente como conciliados.")
 
-p1, p2, p3, p4, p5 = st.tabs([
-    "Conciliación 1 a 1", "Revisión manual", "Gastos bancarios", "Control de saldos", "Exportación"
+p1, p2, p3, p4, p5, p6 = st.tabs([
+    "Conciliación 1 a 1", "Revisión manual", "Gastos bancarios", "Control de saldos", "Exportación", "Clientes SIGMA"
 ])
 
 with p1:
@@ -184,7 +268,8 @@ with p1:
 with p2:
     st.markdown("#### Candidatos de conciliación")
     st.caption("Los importes y signos coinciden, con fechas iguales o dentro de ±2 días. "
-               "No se dan por conciliados sin verificación.")
+               "Si está cargado SIGMA, CUIT y código de cuenta deben corresponder inequívocamente "
+               "para aceptar una coincidencia automática.")
     st.markdown("**Coincidencias pendientes con un único candidato**")
     ver_tabla(resultado["posibles"], "No hay candidatos individuales pendientes.")
     st.markdown("**Coincidencias ambiguas o importes repetidos**")
@@ -203,9 +288,28 @@ with p2:
         fila_elegida = st.selectbox("Operación para validar", options=opciones, format_func=describir_candidato)
         registro = candidatos.loc[fila_elegida]
         st.caption(f"**Motivo de revisión:** {registro['Motivo']}")
+        vincular_tercero = False
+        if padron is not None and cuit_valido(registro.get("CUIT/CUIL banco", "")) and str(registro.get("Código cuenta mayor", "")):
+            vincular_tercero = st.checkbox(
+                "Recordar este pagador como posible tercero del cliente SIGMA para próximos períodos "
+                "(solo sugerencia, nunca conciliación automática)", value=False)
         if st.button("Confirmar vinculación manual", icon="✅"):
             pareja = (registro["ID banco"], registro["ID mayor"])
             st.session_state["aprobaciones_manuales"].append(pareja)
+            if vincular_tercero:
+                nuevo = {"cuit_pagador": str(registro["CUIT/CUIL banco"]),
+                         "codigo_cliente": codigo_cliente(registro["Código cuenta mayor"]),
+                         "origen": f"Validado manualmente en {periodo}"}
+                if nuevo["codigo_cliente"] in set(padron["codigo"]):
+                    existentes = st.session_state["relaciones_pagador"]
+                    if not any(x["cuit_pagador"] == nuevo["cuit_pagador"] and
+                               x["codigo_cliente"] == nuevo["codigo_cliente"] for x in existentes):
+                        existentes.append(nuevo)
+                        if persistencia.configurada():
+                            try:
+                                persistencia.guardar_relacion(nuevo["cuit_pagador"], nuevo["codigo_cliente"])
+                            except Exception as err:
+                                st.error(f"Coincidencia confirmada, pero no se guardó la relación permanente: {err}")
             st.rerun()
     if st.session_state["aprobaciones_manuales"]:
         st.caption(f"Vinculaciones manuales registradas en esta sesión: {len(resultado['aprobaciones_aceptadas'])} válidas.")
@@ -264,9 +368,10 @@ with p4:
 
 with p5:
     st.markdown("#### Descargar archivo Excel de control")
-    st.markdown("Incluye resumen, saldos, conciliados, posibles, ambiguos, solo banco, solo mayor, "
-                "cargos bancarios, desglose por categoría y por fecha, pase contable y reglas usadas.")
-    archivo_resultados = generar_excel(resultado, gastos, saldos_m, saldos_b, periodo)
+    st.markdown("Incluye resumen, saldos, conciliados, pendientes, cargos bancarios, "
+                "pase contable, identificación SIGMA y padrón con errores de CUIT.")
+    archivo_resultados = generar_excel(resultado, gastos, saldos_m, saldos_b, periodo,
+                                     padron=padron, relaciones=st.session_state.get("relaciones_pagador", []))
     st.download_button(
         "Descargar conciliación en Excel", archivo_resultados,
         file_name=f"Control_Conciliacion_Pastor_Galicia_{periodo.replace('/', '-')}.xlsx",
@@ -274,5 +379,33 @@ with p5:
         type="primary", icon="📥",
     )
     st.caption("La exportación incluye las filas de origen para verificar cada movimiento contra ambos Excel.")
+
+with p6:
+    st.markdown("#### Base maestra de clientes SIGMA")
+    if padron is None:
+        st.info("Subí el archivo de clientes SIGMA en el panel lateral para habilitar esta identificación.")
+    else:
+        c_1, c_2, c_3 = st.columns(3)
+        c_1.metric("CUIT inválidos", datos_sig["cuit_invalidos"])
+        c_2.metric("Sin CUIT", datos_sig["sin_cuit"])
+        c_3.metric("Códigos repetidos", datos_sig["codigos_repetidos"])
+        st.markdown("**Clientes con CUIT válido único**")
+        ver_tabla(padron.loc[padron.estado == "CUIT válido único", ["codigo", "nombre", "cuit", "comercio", "fila_sigma"]],
+                  "No hay clientes con CUIT válido único.")
+        st.markdown("**Inconsistencias para depurar en SIGMA**")
+        ver_tabla(padron.loc[padron.estado != "CUIT válido único", ["codigo", "nombre", "cuit", "estado", "fila_sigma"]],
+                  "No se detectaron inconsistencias.")
+        st.markdown("**Relaciones de pagadores confirmadas (solo sugerencias futuras)**")
+        relaciones_actuales = st.session_state.get("relaciones_pagador", [])
+        ver_tabla(pd.DataFrame(relaciones_actuales),
+                  "Todavía no hay relaciones de pagadores confirmadas.")
+        if relaciones_actuales:
+            datos_relaciones = pd.DataFrame(relaciones_actuales).to_csv(index=False).encode("utf-8-sig")
+            st.download_button("Descargar relaciones para otros períodos (CSV)",
+                               datos_relaciones, file_name="Relaciones_pagadores_SIGMA.csv",
+                               mime="text/csv")
+        if not persistencia.configurada():
+            st.warning("La base SIGMA y las relaciones aprendidas solo duran esta sesión. "
+                       "Configurá DATABASE_URL en Streamlit Secrets para conservarlas entre meses y dispositivos.")
 
 st.markdown('<div class="aie-footer">Herramienta para uso interno AIE - Developers Alfonso Alderete -</div>', unsafe_allow_html=True)

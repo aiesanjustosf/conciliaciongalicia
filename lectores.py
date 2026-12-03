@@ -112,7 +112,11 @@ def leer_mayor(datos: bytes) -> tuple[pd.DataFrame, dict]:
     _numeros_y_fechas(df, "Fecha", ["Debe", "Haber", "Saldo"], "Mayor")
     df["monto"] = df["cent_debe"] - df["cent_haber"]
     df["id"] = "M" + df["fila_excel"].astype(str)
-    df["cuenta_nombre"] = df.get("Cuenta Asociada", pd.Series("", index=df.index)).fillna("").astype(str).map(lambda s: re.sub(r"^\s*\d+[- ]+", "", s).strip())
+    # SIGMA: conservar el código al que refiere Cuenta Asociada (por ejemplo 000238).
+    from clientes_sigma import codigo_del_mayor
+    cuentas = df.get("Cuenta Asociada", pd.Series("", index=df.index)).fillna("").astype(str)
+    df["cuenta_codigo"] = cuentas.map(codigo_del_mayor)
+    df["cuenta_nombre"] = cuentas.map(lambda s: re.sub(r"^\s*\d+\s*[-–—]\s*", "", s).strip())
     df["observacion"] = df.get("Observacion", pd.Series("", index=df.index)).fillna("").astype(str)
     df["concepto"] = df.get("Concepto", pd.Series("", index=df.index)).fillna("").astype(str)
     df["texto"] = (df["concepto"] + " " + df["observacion"]).map(limpiar_texto)

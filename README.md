@@ -1,81 +1,99 @@
-# CONTROL CONCILIACIÓN PASTOR
+# CONTROL CONCILIACIÓN PASTOR — V2 SIGMA
 
-**Banco Galicia · Conciliación contable de uso interno AIE**  
-Developers: Alfonso Alderete
+Aplicación interna de AIE para conciliar un mayor contable de Banco Galicia con el resumen bancario **ya procesado en Excel** y utilizar un tercer archivo, el **Listado de clientes SIGMA**, como base maestra de identificación.
 
-Aplicación web construida con **Python + Streamlit**. Compara el **mayor contable de Banco Galicia** contra el **Excel procesado por la app de resúmenes Galicia**. No requiere el PDF original porque el procesador bancario ya lo transformó en Excel.
+**Leyenda institucional:** Herramienta para uso interno AIE - Developers Alfonso Alderete -
 
-## Contenido
+## Requisitos y despliegue
 
-- `app.py`: interfaz web, carga de Excel, controles y validación manual.
-- `lectores.py`: lectores que reconocen encabezados y estructuras reales de ambos archivos.
-- `conciliador.py`: motor conservador de conciliación y clasificación de cargos bancarios.
-- `reportes.py`: exportación de un reporte Excel con 12 pestañas.
-- `assets/logo_aie.png` y `assets/favicon.ico`: identidad visual incluida.
-- `requirements.txt`: dependencias para Streamlit Community Cloud.
-- `.streamlit/config.toml`: configuración de apariencia.
-- `tests/test_conciliacion.py`: pruebas automáticas con datos ficticios.
+- Python **3.12**.
+- Streamlit **1.66.0** (versión fijada para reproducir el entorno de prueba anterior).
+- Los archivos de esta carpeta deben quedar en la **raíz** del repositorio GitHub; la carpeta `assets/` debe conservarse.
+- Archivo de entrada (Main file path): **`app.py`**, nunca `conciliador.py`.
+- Recomendación: actualizar primero la rama **`prueba-streamlit`**, que ya ejecuta la V1, y verificar los resultados antes de actualizar `main`.
+- Mantener el repositorio privado si se usa para operar datos bancarios. **Nunca** subir archivos bancarios, el listado SIGMA ni credenciales al repositorio.
 
-## Cómo publicar en GitHub y Streamlit
+### Despliegue en Streamlit Community Cloud
 
-1. **Descomprimí** el archivo ZIP en tu computadora.
-2. Creá un repositorio **privado** en GitHub, por ejemplo `control-conciliacion-pastor`.
-3. Subí **todos** los archivos y carpetas del contenido descomprimido, respetando la estructura. `app.py` debe quedar en la raíz del repositorio.
-4. En el servicio de despliegue de Streamlit, vinculá el repositorio y configurá como archivo principal **`app.py`**. Elegí una versión actual de Python (3.11 o 3.12).
-5. Asegurá un acceso **restringido a usuarios autorizados** antes de subir documentación real. Un repositorio privado no convierte automáticamente en privada a una aplicación desplegada.
+1. Copiar el contenido del ZIP en la raíz de `aiesanjustosf/conciliaciongalicia`, preferentemente en la rama `prueba-streamlit`.
+2. Usar `app.py` como archivo principal y Python 3.12 en Advanced settings.
+3. Abrir la aplicación y cargar los Excel. El archivo SIGMA es opcional solo para conservar compatibilidad con la V1; **para el cruce de identidad por CUIT hay que cargarlo o configurar la base PostgreSQL.**
+4. No es necesario subir el PDF de Galicia: se usa el resumen **procesado** por la aplicación bancaria existente.
 
-### Ejecutar localmente
+## Tres archivos de entrada
+
+1. **Mayor contable** (XLSX): exportación de la cuenta 1110407, con Asiento, Fecha, Debe, Haber, Saldo y Cuenta Asociada. El código de `Cuenta Asociada` se recupera ahora de la cadena `000238-NOMBRE` sin perder los ceros a la izquierda.
+2. **Resumen Galicia procesado** (XLSX): Fecha, Descripción, Débito, Crédito, Saldo, `Ordenante / referencia`, `CUIT / CUIL` y opcionalmente `Clasificación`.
+3. **Listado de clientes SIGMA** (XLSX): exportación original que tiene un título en fila 1 y encabezados en fila 2: `Cuenta`, `Nombre`, `CUIT` y `Comercio` (las demás columnas no se requieren).
+
+La aplicación detecta automáticamente las hojas y encabezados, valida el mes del mayor y banco y requiere que correspondan al mismo período. El listado SIGMA no depende del mes y puede renovarse cuando cambian los clientes.
+
+## Qué hace la V2
+
+- Valida CUIT/CUIL utilizando dígito verificador. CUIT ficticios o sin checksum válido **no** se utilizan como clave automática.
+- Detecta CUIT válidos **compartidos entre varios códigos de clientes**, códigos de cuenta repetidos, CUIT faltantes y códigos del mayor que no existen en SIGMA.
+- Identifica al ordenante bancario por su CUIT y al cliente del mayor por su código SIGMA; relaciona ambos **solo si apuntan a una única cuenta**.
+- Conciliación automática: fecha exacta, importe exacto en centavos, mismo sentido (crédito vs. débito) y coincidencia de código de cliente resuelta por SIGMA (cuando hay padrón).
+- Aun con SIGMA, nunca autoconcilia movimientos cuyo importe y fecha correspondan a varios candidatos en uno de los archivos. La V1 por nombres queda como **modo alternativo** si no hay padrón, claramente indicado.
+- Si el pagador bancario es un tercero respecto del cliente del mayor, **marca la operación como candidata** para aprobación; una confirmación anterior del tercero sirve solo como sugerencia, no como validación de futuros pagos.
+- Mantiene el control de saldos y el pase agrupado de comisiones, SIRCREB, IVA, percepciones, Ley 25.413, sellos e intereses, sin asignar indiscriminadamente todos los `GAST` del mayor.
+- Exporta Excel con conciliados, candidatos, ambiguos, saldos, cargos, base SIGMA, problemas de CUIT y relaciones aprendidas.
+
+## Cómo conservar la base entre períodos
+
+### Alternativa A — Sin base externa (funciona inmediatamente)
+
+Cargar el listado SIGMA en cada nueva sesión. Las relaciones de pagadores confirmadas manualmente pueden descargarse en `Relaciones_pagadores_SIGMA.csv` desde la pestaña **Clientes SIGMA** y subirse en el campo **Relaciones de pagadores anteriores (opcional, CSV)** al siguiente mes. El archivo CSV contiene CUIT y códigos de clientes; guardarlo con acceso restringido.
+
+**Limitación:** Streamlit Community Cloud puede reiniciar los contenedores. Los datos guardados solo en `st.session_state` no sobreviven a un cierre/reinicio de la aplicación.
+
+### Alternativa B — Base permanente PostgreSQL (recomendada)
+
+1. Crear una base PostgreSQL privada, por ejemplo con un proyecto Supabase y conexión PostgreSQL con SSL.
+2. En Streamlit Community Cloud, abrir **App settings → Secrets** y configurar:
+
+   ```toml
+   DATABASE_URL = "postgresql://USUARIO:CLAVE@HOST:PUERTO/BASE?sslmode=require"
+   ```
+
+   **No crear ni subir un archivo `secrets.toml` con credenciales a GitHub.**
+3. Reiniciar la app. Si `DATABASE_URL` está configurada, aparecerá un aviso de base permanente.
+4. Cargar `Listado de clientes SIGMA.xlsx` y presionar **Guardar / actualizar base permanente SIGMA**. Esta operación sustituye el padrón de clientes anterior por la importación nueva y conserva por separado las relaciones de pagadores. Es una acción explícita, no automática.
+5. A partir del siguiente período, la app podrá cargar el padrón almacenado sin volver a cargar SIGMA. También guardará explícitamente las relaciones de terceros cuando se active esa opción al confirmar una conciliación manual.
+
+El código crea dos tablas: `aie_clientes_sigma` y `aie_relaciones_pagadores` con SQL parametrizado. La base contiene datos personales (CUIT y nombres); proteger las credenciales, restringir accesos y mantener copias de seguridad. Se debe cumplir con las políticas internas y legislación de protección de datos aplicable.
+
+## Casos de especial cuidado
+
+- El CUIT del banco corresponde al **ordenante**, que puede no ser el cliente al que se imputa el pago.
+- Un CUIT válido que aparece en SIGMA con **dos códigos** no se asigna automáticamente a uno de ellos, ni aunque el importe coincida.
+- Si la cuenta asociada del mayor no contiene código, la coincidencia queda pendiente de revisión con SIGMA cargado.
+- Una confirmación manual en un período **no autoriza** a conciliar automáticamente transferencias futuras de ese pagador por ese cliente.
+- Los movimientos de períodos anteriores todavía no se arrastran automáticamente en esta V2.
+- No se generan ni modifican asientos contables.
+
+## Ejecutar localmente
 
 ```bash
-python -m venv .venv
-# Windows: .venv\Scripts\activate
-# macOS/Linux: source .venv/bin/activate
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 streamlit run app.py
 ```
 
-### Pruebas
+Pruebas unitarias (sin información real de clientes ni movimientos):
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-## Instrucciones de uso
+## Componentes
 
-1. En el panel lateral, subí el **mayor contable** Excel (en el ejemplo, cuenta 1110407) y el **resumen Galicia procesado** Excel.
-2. La app valida ambos documentos, su secuencia aritmética y que pertenezcan al **mismo mes**. La fecha final del banco puede ser un día hábil anterior al cierre del mes contable.
-3. Expandí **Configurar el pase de gastos bancarios** y elegí los movimientos del mayor que efectivamente corresponden al/los asiento/s de gastos, impuestos o retenciones. **No se seleccionan automáticamente** todos los comprobantes `GAST`, porque en el mayor de ejemplo incluyen gastos operativos.
-4. Indicá qué **categorías** integran el pase (por ejemplo, si el asiento no incluye SIRCREB, desmarcá esa categoría). El detalle del banco siempre conserva las categorías originales.
-5. Presioná **Procesar / actualizar conciliación**.
-6. Consultá las pestañas: conciliados 1 a 1; candidatos y ambigüedades; gastos agrupados; control de saldos; y Excel descargable.
-7. En **Revisión manual** podés confirmar expresamente un candidato o deshacer la última aprobación, sin modificar ninguno de los Excel originales.
+- `app.py`: interfaz Streamlit y control manual.
+- `lectores.py`: lectores de mayor y Galicia y controles de saldos.
+- `clientes_sigma.py`: lector y validación del padrón, enriquecimiento por identidad, y recuperación de relaciones CSV.
+- `conciliador.py`: reglas de conciliación, candidatos y pase de gastos.
+- `persistencia.py`: PostgreSQL **opcional**; sin conexión la app funciona en modo temporal.
+- `reportes.py`: exportación Excel.
+- `tests/`: pruebas reproducibles.
+- `assets/`: logo/favicons AIE.
 
-## Reglas esenciales de conciliación
-
-- **Debe bancario de la cuenta contable** aumenta el saldo; **Haber** lo disminuye. En el extracto, **crédito** aumenta y **débito** disminuye. Ambos se expresan como un único **importe con signo**.
-- Solo se marca **automáticamente** como conciliado cuando la fecha y el importe en centavos coinciden, el sentido es igual, hay **exactamente un movimiento candidato por origen** y el nombre bancario se comprueba con al menos dos palabras significativas del mayor.
-- Cuando el nombre está abreviado, el sistema intenta comparar sus componentes; **no atribuye automáticamente un CUIT del banco a una cuenta del mayor**.
-- Cuando el ordenante coincide con la observación pero **no** con la cuenta asociada, se deja para revisión.
-- El resto pasa a **por revisar**, **ambiguo/duplicado** o **solo banco / solo mayor**. Los candidatos admiten como máximo **±2 días de diferencia**, pero **no se concilian automáticamente**.
-- **SIRCREB, Ley 25.413, comisiones, IVA, percepciones e impuesto de sellos** se muestran por separado y pueden sumarse según las categorías seleccionadas. Los reversos o devoluciones reducen la suma neta.
-- Los asientos del mayor elegidos como **pase de gastos** quedan reservados y no se cuentan también como conciliación 1 a 1.
-- Cada registro conserva la **fila Excel** de procedencia.
-- El módulo de saldos distingue la **diferencia inicial**, la **diferencia final** y su **variación durante el período**.
-
-## Límites importantes de la versión 1
-
-- No se realiza conciliación **muchos a uno** automática fuera del **control de gastos por sumas**.
-- No se infiere que la diferencia final de saldos sea un error: puede haber partidas pendientes de períodos anteriores.
-- Un mismo nombre y un importe coincidente no demuestran por sí mismos identidad, y el CUIT no figura en el mayor.
-- Las **validaciones manuales son temporales** (solo la sesión actual); descargá el Excel para conservar el registro de revisión. No hay base de datos.
-- Los totales de la categoría de gastos dependen del criterio de clasificación y del contenido real del pase; revisá el desglose y ajustá las categorías incluidas.
-- No se modifica el procesador Galicia que ya tenés funcionando.
-- Los archivos de bancos, clientes y reportes **no se incluyen** en el código ni deben subirse a GitHub. `.gitignore` excluye `.xlsx`, `.pdf` y `.csv`.
-
-## Confidencialidad
-
-El código no envía documentos a terceros ni guarda archivos de entrada deliberadamente en disco o base de datos, pero **Streamlit procesa los documentos en el servidor donde se despliega**. Para datos reales, utilizar hosting con acceso restringido y políticas de seguridad apropiadas. No exponer una instancia pública sin autenticación.
-
----
-
-*Herramienta para uso interno AIE - Developers Alfonso Alderete -*
+**Importante:** comparar el resultado de esta V2 con las conciliaciones manuales del mismo período antes de utilizarla como control contable definitivo.

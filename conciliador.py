@@ -74,6 +74,33 @@ def _coincidencia_nombres(a: str, b: str) -> bool:
 
 
 def _evidencia(b: pd.Series, m: pd.Series) -> tuple[bool, str]:
+    """SIGMA prevalece sobre parecidos de nombres; nunca fuerza relaciones de terceros."""
+    if bool(b.get("sigma_habilitado", False)):
+        eb = str(b.get("sigma_estado_banco", ""))
+        em = str(m.get("sigma_estado_mayor", ""))
+        cb = str(b.get("sigma_codigo_banco", ""))
+        cm = str(m.get("sigma_codigo_mayor", ""))
+        if eb == "Identificado" and em == "Identificado" and cb and cb == cm:
+            return True, f"CUIT bancario vinculado por SIGMA a la cuenta {cb}; código del mayor idéntico."
+        if eb == "Identificado" and em == "Identificado" and cb != cm:
+            sugeridos = str(b.get("sigma_sugerencia", "") or "").split(", ")
+            if cm in sugeridos:
+                return False, (f"Pagador bancario SIGMA {cb} tiene relación confirmada previamente "
+                               f"con el cliente {cm}: sugerencia de pago por tercero, requiere validación de operación.")
+            return False, (f"Identidad diferente: banco vinculado a SIGMA {cb}; "
+                           f"mayor a SIGMA {cm}. Podría ser un pago por tercero.")
+        if eb == "CUIT compartido por varias cuentas":
+            return False, "CUIT del ordenante asociado a varias cuentas SIGMA: requiere verificación."
+        sugeridos = str(b.get("sigma_sugerencia", "") or "")
+        if sugeridos and cm and cm in sugeridos.split(", "):
+            return False, f"Relación de pagador guardada hacia SIGMA {cm}, solo como sugerencia: requiere aprobación."
+        if eb == "Identificado" and em != "Identificado":
+            return False, f"Banco identificado como SIGMA {cb}, pero el asiento no tiene un código SIGMA unívoco."
+        if eb != "Identificado" and em == "Identificado":
+            return False, f"Mayor identificado como SIGMA {cm}; banco: {eb}. Confirmar identidad."
+        return False, f"Identidad no verificada por SIGMA (banco: {eb or 'sin datos'}; mayor: {em or 'sin datos'})."
+
+    # Compatibilidad con V1 cuando no se carga un padrón SIGMA.
     nombre = str(b.get("nombre_banco", "") or "")
     if not nombre:
         return False, "El banco no aporta ordenante; verificar comprobante."
@@ -81,12 +108,12 @@ def _evidencia(b: pd.Series, m: pd.Series) -> tuple[bool, str]:
     observ = str(m.get("observacion", "") or "")
     if asociada:
         if _coincidencia_nombres(nombre, asociada):
-            return True, "Nombre compatible con la cuenta asociada."
+            return True, "Nombre compatible con la cuenta asociada (sin padrón SIGMA)."
         if _coincidencia_nombres(nombre, observ):
             return False, "Ordenante compatible con observación, pero difiere de la cuenta asociada."
         return False, "Nombre bancario no comprobado contra cuenta asociada."
     if _coincidencia_nombres(nombre, observ):
-        return True, "Ordenante compatible con observación (sin cuenta asociada)."
+        return True, "Ordenante compatible con observación (sin padrón SIGMA)."
     return False, "Nombre bancario no suficientemente identificado en el mayor."
 
 
@@ -97,12 +124,20 @@ def _formato_match(b: pd.Series, m: pd.Series, clase: str, motivo: str) -> dict:
         "Fecha banco": b["fecha_op"],
         "Ordenante banco": b["nombre_banco"],
         "CUIT/CUIL banco": b["cuit"],
+        "Código SIGMA banco": b.get("sigma_codigo_banco", ""),
+        "Cliente SIGMA banco": b.get("sigma_nombre_banco", ""),
+        "Estado SIGMA banco": b.get("sigma_estado_banco", "Sin padrón"),
+        "Relación de pagador sugerida": b.get("sigma_sugerencia", ""),
         "Descripción banco": b["descripcion_banco"],
         "Fila mayor": int(m["fila_excel"]),
         "Fecha mayor": m["fecha_op"],
         "Asiento": m.get("Asiento", ""),
         "Comp.": m["comprobante"],
         "Cuenta asociada": m["cuenta_nombre"],
+        "Código cuenta mayor": m.get("cuenta_codigo", ""),
+        "Código SIGMA mayor": m.get("sigma_codigo_mayor", ""),
+        "Cliente SIGMA mayor": m.get("sigma_nombre_mayor", ""),
+        "Estado SIGMA mayor": m.get("sigma_estado_mayor", "Sin padrón"),
         "Observación mayor": m["observacion"],
         "Importe $": int(b["monto"]) / 100,
         "Motivo": motivo,
@@ -114,24 +149,32 @@ def _formato_match(b: pd.Series, m: pd.Series, clase: str, motivo: str) -> dict:
 def _vista_banco(banco: pd.DataFrame, ids: set[str]) -> pd.DataFrame:
     aux = banco.loc[banco["id"].isin(ids)].copy()
     aux["Importe $"] = aux["monto"] / 100
-    return aux[["id", "fila_excel", "fecha_op", "descripcion_banco", "nombre_banco", "cuit", "Importe $", "categoria_gasto"]].rename(
-        columns={"id": "ID", "fila_excel": "Fila Excel", "fecha_op": "Fecha",
-                 "descripcion_banco": "Descripción", "nombre_banco": "Ordenante",
-                 "cuit": "CUIT/CUIL", "categoria_gasto": "Tipo de gasto"})
+    cols = ["id", "fila_excel", "fecha_op", "descripcion_banco", "nombre_banco", "cuit",
+            "sigma_codigo_banco", "sigma_nombre_banco", "sigma_estado_banco", "sigma_sugerencia",
+            "Importe $", "categoria_gasto"]
+    rename = {"id": "ID", "fila_excel": "Fila Excel", "fecha_op": "Fecha",
+              "descripcion_banco": "Descripción", "nombre_banco": "Ordenante", "cuit": "CUIT/CUIL",
+              "sigma_codigo_banco": "Código SIGMA", "sigma_nombre_banco": "Cliente SIGMA",
+              "sigma_estado_banco": "Estado SIGMA", "sigma_sugerencia": "Relación sugerida",
+              "categoria_gasto": "Tipo de gasto"}
+    return aux[[x for x in cols if x in aux.columns]].rename(columns=rename)
 
 
 def _vista_mayor(mayor: pd.DataFrame, ids: set[str]) -> pd.DataFrame:
     aux = mayor.loc[mayor["id"].isin(ids)].copy()
     aux["Importe $"] = aux["monto"] / 100
-    return aux[["id", "fila_excel", "fecha_op", "Asiento", "comprobante", "concepto", "observacion", "cuenta_nombre", "Importe $"]].rename(
-        columns={"id": "ID", "fila_excel": "Fila Excel", "fecha_op": "Fecha",
-                 "comprobante": "Comp.", "concepto": "Concepto", "observacion": "Observación",
-                 "cuenta_nombre": "Cuenta asociada"})
+    cols = ["id", "fila_excel", "fecha_op", "Asiento", "comprobante", "concepto", "observacion",
+            "cuenta_codigo", "cuenta_nombre", "sigma_nombre_mayor", "sigma_estado_mayor", "Importe $"]
+    rename = {"id": "ID", "fila_excel": "Fila Excel", "fecha_op": "Fecha",
+              "comprobante": "Comp.", "concepto": "Concepto", "observacion": "Observación",
+              "cuenta_codigo": "Código SIGMA en mayor", "cuenta_nombre": "Cuenta asociada",
+              "sigma_nombre_mayor": "Cliente SIGMA", "sigma_estado_mayor": "Estado SIGMA"}
+    return aux[[x for x in cols if x in aux.columns]].rename(columns=rename)
 
 
 def conciliar(mayor: pd.DataFrame, banco: pd.DataFrame, confirmados: list[tuple[str, str]] | None = None,
              ids_pase: set[str] | None = None) -> dict:
-    """Conciliación 1:1: fecha+importe+sentido y nombre corroborado.
+    """Conciliación 1:1: fecha+importe+sentido y evidencia SIGMA si está cargado.
 
     Si falta evidencia de identidad, devuelve candidato. Nunca cruza débitos con créditos
     ni reutiliza movimientos aunque existan duplicados del mismo importe.
