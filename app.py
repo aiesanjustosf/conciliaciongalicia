@@ -1,6 +1,7 @@
 """CONTROL CONCILIACIÓN PASTOR · Herramienta interna AIE."""
 from __future__ import annotations
 
+import base64
 import hashlib
 from pathlib import Path
 
@@ -24,21 +25,34 @@ st.set_page_config(
     page_title="CONTROL CONCILIACIÓN PASTOR",
     page_icon=Image.open(FAVICON),
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="collapsed",
 )
 
 st.markdown("""
 <style>
-    .block-container { max-width: 1480px; padding-top: 1.6rem; padding-bottom: 2.5rem; }
-    h1, h2, h3 { color: #1A2A44; }
-    div[data-testid="stMetric"] { border: 1px solid #DBE4F0; padding: 14px 16px;
-        background: #F8FAFD; border-radius: 12px; min-height: 112px; }
-    div[data-testid="stMetricLabel"] {font-weight: 600;}
-    div[data-testid="stMetricValue"] {font-size: 1.6rem;}
-    section[data-testid="stSidebar"] { background: #F4F7FB; }
-    .aie-muted {color: #66748B; font-size: 0.90rem;}
-    .aie-footer {border-top: 1px solid #DFE6EF; margin-top: 2.5rem; padding-top: 1.2rem;
-      text-align: center; color: #5D6B80; font-size: .89rem;}
+  .block-container {max-width: 1180px; padding-top: 1.25rem; padding-bottom: 3rem;}
+  h1, h2, h3 {color: #111827;}
+  [data-testid="stSidebar"] {display: none;}
+  .aie-header {text-align: center; margin: .2rem auto 2rem;}
+  .aie-header img {display: block; max-width: 165px; height: auto; margin: auto auto .85rem;}
+  .aie-title {margin: 0; font-size: clamp(1.85rem, 3vw, 2.65rem); font-weight: 800;
+      letter-spacing: -.045em; line-height: 1.15; color: #111827;}
+  .aie-subtitle {margin: .65rem 0 0; color: #566477; font-size: .98rem;}
+  .aie-step {margin: .6rem 0 .55rem; color: #475569; font-size: .82rem;
+      font-weight: 700; letter-spacing: .06em; text-transform: uppercase;}
+  div[data-testid="stMetric"] {border: 1px solid #E2E8F0; padding: 13px 15px;
+      background: #F8FAFC; border-radius: 12px; min-height: 108px;}
+  div[data-testid="stMetricLabel"] {font-weight: 600;}
+  div[data-testid="stMetricValue"] {font-size: 1.48rem;}
+  [data-testid="stFileUploader"] section {background-color: #F8FAFC;
+      border-color: #CFDAE8; border-radius: 10px;}
+  .aie-footer {border-top: 1px solid #E2E8F0; margin-top: 3rem;
+      padding-top: 1.2rem; text-align: center; color: #64748B; font-size: .87rem;}
+  @media (max-width: 650px) {
+    .block-container {padding-top: .7rem;}
+    .aie-header img {max-width: 125px;}
+    .aie-title {font-size: 1.85rem;}
+  }
 </style>
 """, unsafe_allow_html=True)
 
@@ -62,33 +76,50 @@ def ver_tabla(df: pd.DataFrame, mensaje: str) -> None:
                      height=min(490, max(160, 42 * (len(vista) + 1))))
 
 
-with st.container():
-    c_logo, c_texto = st.columns([1, 7], vertical_alignment="center")
-    with c_logo:
-        st.image(str(LOGO), width=125)
-    with c_texto:
-        st.title("CONTROL CONCILIACIÓN PASTOR")
-        st.markdown("**Banco Galicia** · Comparación entre mayor contable y resumen bancario procesado")
-        st.caption("AIE · Control de movimientos, partidas pendientes y gastos bancarios agrupados")
+logo_b64 = base64.b64encode(LOGO.read_bytes()).decode("ascii")
+st.markdown(
+    '<div class="aie-header">'
+    f'<img src="data:image/png;base64,{logo_b64}" alt="Logo AIE"/>'
+    '<h1 class="aie-title">CONTROL CONCILIACIÓN PASTOR</h1>'
+    '<p class="aie-subtitle">Banco Galicia · Comparación del mayor contable con el resumen procesado</p>'
+    '</div>', unsafe_allow_html=True,
+)
 
-with st.sidebar:
-    st.image(str(LOGO), width=105)
-    st.subheader("Archivos de trabajo")
-    archivo_mayor = st.file_uploader("1. Mayor contable (Excel)", type=["xlsx"], key="mayor_uploader")
-    archivo_banco = st.file_uploader("2. Resumen Galicia procesado (Excel)", type=["xlsx"], key="banco_uploader")
-    archivo_sigma = st.file_uploader("3. Listado de clientes SIGMA (Excel)", type=["xlsx"], key="sigma_uploader")
-    st.caption("Formato SIGMA: Cuenta, Nombre, CUIT y Comercio. Conserva los códigos con ceros iniciales.")
-    st.caption("Subí el Excel de Galicia procesado; el PDF no es necesario.")
-    archivo_relaciones = st.file_uploader("Relaciones de pagadores anteriores (opcional, CSV)",
-                                         type=["csv"], key="relaciones_uploader")
+st.markdown('<div class="aie-step">01 / Cargar archivos de trabajo</div>', unsafe_allow_html=True)
+with st.container(border=True):
+    c_mayor, c_banco, c_sigma = st.columns(3, gap="medium")
+    with c_mayor:
+        archivo_mayor = st.file_uploader(
+            "1. Mayor contable", type=["xlsx"], key="mayor_uploader",
+            help="Excel del mayor de Banco Galicia correspondiente al mes a conciliar.",
+        )
+        st.caption("Excel del mayor del período.")
+    with c_banco:
+        archivo_banco = st.file_uploader(
+            "2. Resumen Galicia procesado", type=["xlsx"], key="banco_uploader",
+            help="Excel generado por el procesador Galicia, no el PDF original.",
+        )
+        st.caption("Excel del banco, mismo período.")
+    with c_sigma:
+        archivo_sigma = st.file_uploader(
+            "3. Clientes SIGMA (recomendado)", type=["xlsx"], key="sigma_uploader",
+            help="Padrón de clientes SIGMA con Cuenta, Nombre, CUIT y Comercio.",
+        )
+        st.caption("Vincula CUIT con código contable.")
+
+st.info("Los archivos se analizan en esta sesión. SIGMA permite identificar a los clientes por CUIT y código; "
+        "los cargos bancarios se verifican por separado.")
+with st.expander("Opciones avanzadas · Relaciones de pagadores y base de clientes", expanded=False):
+    archivo_relaciones = st.file_uploader(
+        "Relaciones de pagadores anteriores (CSV, opcional)",
+        type=["csv"], key="relaciones_uploader",
+    )
     if persistencia.configurada():
-        st.success("Base permanente PostgreSQL configurada")
+        st.success("Base PostgreSQL permanente configurada.")
     else:
-        st.caption("Modo temporal: subí SIGMA en cada nueva sesión. Para guardar la base entre períodos, configurá DATABASE_URL (ver README).")
-    st.divider()
-    st.markdown("**Reglas de seguridad contable**")
-    st.caption("No se concilia por monto solamente. Las coincidencias ambiguas quedan pendientes de validación.")
-    st.caption("Los Excel se procesan en la sesión; la base PostgreSQL es opcional y solo se usa si está configurada.")
+        st.caption("Sin PostgreSQL, el listado SIGMA debe cargarse en cada nueva sesión. "
+                   "La configuración de DATABASE_URL se explica en el README.")
+    st.caption("Los cruces de identidad ambiguos nunca se validan automáticamente.")
 
 # El padrón se carga una sola vez por ejecución y no se almacena en archivos locales.
 padron = None
@@ -133,25 +164,24 @@ if archivo_relaciones is not None:
         except ArchivoInvalido as err:
             st.error(f"Relaciones anteriores: {err}")
 
-with st.sidebar:
-    if padron is not None:
-        stats_sigma = resumen_sigma(padron)
-        st.info(f"SIGMA cargado: {stats_sigma['registros']:,} registros · "
-                f"{stats_sigma['cuit_validos']:,} CUIT válidos".replace(",", "."))
-        if persistencia.configurada() and archivo_sigma is not None:
+if padron is not None:
+    stats_sigma = resumen_sigma(padron)
+    st.success(f"Listado SIGMA: {stats_sigma['registros']:,} registros · "
+               f"{stats_sigma['cuit_validos']:,} CUIT válidos".replace(",", "."))
+    if persistencia.configurada() and archivo_sigma is not None:
+        with st.expander("Guardar listado SIGMA en la base permanente"):
             if st.button("Guardar / actualizar base permanente SIGMA"):
                 try:
                     n = persistencia.guardar_padron(padron)
                     st.success(f"Se guardaron {n} clientes. La importación reemplaza el padrón anterior.")
                 except Exception as err:
                     st.error(f"No se guardó la base: {err}")
-        elif archivo_sigma is not None:
-            st.caption("La base funciona en esta sesión; no queda guardada de forma permanente en Streamlit Cloud.")
-    else:
-        st.warning("Sin SIGMA: se aplican las reglas conservadoras de nombres de V1.")
+elif archivo_mayor is not None and archivo_banco is not None:
+    st.warning("Sin SIGMA se utilizan las reglas conservadoras de coincidencia por nombres. "
+               "Podés cargar SIGMA para mejorar la identificación.")
 
 if not archivo_mayor or not archivo_banco:
-    st.info("Cargá los Excel de mayor y Galicia en el panel lateral. Sumá SIGMA para verificar clientes por CUIT y código.")
+    st.info("Para comenzar, cargá arriba el **mayor contable** y el **resumen Galicia procesado** del mismo mes. Sumá SIGMA para identificar a los clientes por CUIT y código.")
     st.markdown("""
 **Qué revisa esta versión:** coincidencias 1 a 1 por fecha, importe y sentido; coincidencias
 que requieren revisión; movimientos sin correspondencia; cargos bancarios por tipo y por día;
@@ -204,9 +234,13 @@ if padron is not None:
     c_s4.metric("Asientos con código SIGMA", int(mayor["sigma_estado_mayor"].eq("Identificado").sum()))
     st.caption("Los CUIT compartidos, códigos duplicados y pagos por terceros no habilitan conciliación automática.")
 
-with st.expander("Configurar el pase de gastos bancarios del mayor", expanded=False):
-    st.markdown("En algunos sistemas, las comisiones, percepciones, SIRCREB e impuestos se registran "
-                "mediante **uno o varios asientos globales**. Seleccioná las líneas del mayor que integran ese pase.")
+with st.expander("Control opcional · Identificar el pase global de gastos bancarios", expanded=False):
+    st.markdown("**¿Qué significa 'pase de gastos'?** Es un asiento del mayor que agrupa varios débitos "
+                "del banco (comisiones, SIRCREB, percepciones, impuestos, IVA, etc.). Por ejemplo: "
+                "el banco puede tener 40 cargos por $ 250.000,00 y el mayor un solo asiento "
+                "de gasto bancario por $ 250.000,00. Seleccioná **ese asiento** del mayor para comparar.")
+    st.caption("Si aún no se registró el asiento o no sabés cuál es, dejá esta opción vacía: "
+               "el resumen mostrará los cargos del banco como pendientes de comparar, NO como error contable confirmado.")
     st.warning("No seleccionar comprobantes `GAST` por el solo hecho de llamarse así: pueden ser viáticos, proveedores u otros gastos ajenos al banco.")
     candidatos_credito = mayor.loc[mayor["monto"] < 0].copy()
     etiquetas = {}
@@ -220,8 +254,8 @@ with st.expander("Configurar el pase de gastos bancarios del mayor", expanded=Fa
         key="pase_mayor", help="Solo líneas de Haber; se toma su importe neto (con signo).",
         placeholder="Buscá por número de fila, fecha, importe o descripción",
     )
-    st.caption(f"Asientos seleccionados: {len(st.session_state['pase_mayor'])}. "
-               "Si no aparecen asientos de pase identificables, dejá la selección vacía.")
+    st.caption(f"Asientos elegidos: {len(st.session_state['pase_mayor'])}. "
+               "Elegí solamente los que integran los cargos bancarios de ese período.")
     st.multiselect(
         "Conceptos bancarios que integran ese pase",
         options=list(CATEGORIAS_GASTOS), key="categorias_pase",
@@ -259,12 +293,6 @@ resumen_general = pd.DataFrame([
      "Mayor contable $": saldos_m["final"] / 100, "Diferencia $": delta_fin / 100},
 ])
 
-r1, r2, r3, r4 = st.columns(4)
-r1.metric("Conciliados verificados", len(resultado["conciliados"]))
-r2.metric("Candidatos únicos para revisar", len(resultado["posibles"]))
-r3.metric("Cruces ambiguos", len(resultado["ambiguos"]))
-r4.metric("Sin contraparte", len(resultado["solo_banco"]) + len(resultado["solo_mayor"]))
-
 p_resumen, p0, p1, p2, p3, p4, p5, p6 = st.tabs([
     "Resumen inicial", "Diferencias por cliente", "Conciliación", "Validación rápida", "Gastos bancarios", "Saldos", "Exportación", "Clientes SIGMA"
 ])
@@ -295,44 +323,61 @@ with p_resumen:
     else:
         st.warning("El mayor y el banco no se movieron igual en el período. La diferencia generada en el mes requiere revisión.")
 
-    a, b = st.columns([1.15, 1])
-    with a:
-        st.markdown("### Comparación general")
-        st.dataframe(
-            resumen_general.style.format({
-                "Banco Galicia $": lambda v: moneda(int(round(v * 100))),
-                "Mayor contable $": lambda v: moneda(int(round(v * 100))),
-                "Diferencia $": lambda v: moneda(int(round(v * 100))),
-            }),
-            use_container_width=True,
-            hide_index=True,
-        )
-        st.caption("La columna Diferencia muestra siempre: mayor contable menos banco.")
-    with b:
-        st.markdown("### Qué revisar primero")
-        if diferencias["disponible"] and not diferencias["por_cliente"].empty:
-            top_diff = diferencias["por_cliente"].loc[diferencias["por_cliente"]["Diferencia $"] != 0].head(10).copy()
-            if top_diff.empty:
-                st.success("No hay diferencias de importes por cliente en los registros identificados con SIGMA.")
-            else:
-                st.dataframe(
-                    top_diff.style.format({
-                        "Banco $": lambda v: moneda(int(round(v * 100))),
-                        "Mayor $": lambda v: moneda(int(round(v * 100))),
-                        "Diferencia $": lambda v: moneda(int(round(v * 100))),
-                    }),
-                    use_container_width=True,
-                    hide_index=True,
-                    height=min(420, max(180, 37 * (len(top_diff) + 1))),
-                )
-                st.caption("Top 10 diferencias por cliente, ordenadas por magnitud.")
-        else:
-            st.info("Si cargás SIGMA, acá vas a ver primero los clientes con mayores diferencias de importe.")
+    st.markdown("### Comparación de saldos y movimientos")
+    st.dataframe(
+        resumen_general.style.format({
+            "Banco Galicia $": lambda v: moneda(int(round(v * 100))),
+            "Mayor contable $": lambda v: moneda(int(round(v * 100))),
+            "Diferencia $": lambda v: moneda(int(round(v * 100))),
+        }),
+        use_container_width=True,
+        hide_index=True,
+    )
+    st.caption("Todos los importes de la columna Diferencia se calculan como mayor contable menos banco. "
+               "Una diferencia de saldos no demuestra por sí sola un error: puede haber partidas pendientes de otros meses.")
 
-    if gastos["imputado"]:
-        st.info(f"Control del pase de gastos bancarios: banco {moneda(gastos['total_b'])} · mayor {moneda(gastos['total_m'])} · diferencia {moneda(gastos['diferencia'])}.")
+    st.markdown("### Los 10 clientes con mayores diferencias")
+    if diferencias["disponible"] and not diferencias["por_cliente"].empty:
+        top_diff = diferencias["por_cliente"].loc[
+            diferencias["por_cliente"]["Diferencia $"] != 0
+        ].head(10).copy()
+        if top_diff.empty:
+            st.success("No hay diferencias de importes por cliente en los movimientos identificados con SIGMA.")
+        else:
+            cols_top = ["Código SIGMA", "Cliente", "Banco $", "Mayor $", "Diferencia $", "Resultado"]
+            st.dataframe(
+                top_diff[cols_top].style.format({
+                    "Banco $": lambda v: moneda(int(round(v * 100))),
+                    "Mayor $": lambda v: moneda(int(round(v * 100))),
+                    "Diferencia $": lambda v: moneda(int(round(v * 100))),
+                }),
+                use_container_width=True,
+                hide_index=True,
+                height=min(420, max(180, 37 * (len(top_diff) + 1))),
+            )
+            st.caption("Ordenados por monto absoluto de la diferencia; el desglose completo está en 'Diferencias por cliente'.")
     else:
-        st.info("Todavía no se seleccionó un pase de gastos bancarios del mayor. Cuando lo hagas, su diferencia aparecerá también en este resumen inicial.")
+        st.info("Cargá el listado SIGMA para ver qué clientes tienen las mayores diferencias.")
+
+    st.markdown("### Control de gastos bancarios")
+    if gastos["imputado"]:
+        st.info(f"Cargos seleccionados en el banco: **{moneda(gastos['total_b'])}** · "
+                f"Asientos seleccionados en el mayor: **{moneda(gastos['total_m'])}** · "
+                f"Diferencia: **{moneda(gastos['diferencia'])}**. "
+                "El resultado depende de los conceptos y asientos que seleccionaste.")
+    else:
+        st.info(f"**Cargos y retenciones detectados en Galicia: {moneda(gastos['total_todos_cargos'])}.** "
+                "Todavía no se indicó qué asiento del mayor agrupa esos cargos. "
+                "Para comprobar si coinciden, abrí arriba **'Control opcional · Identificar el pase global de gastos bancarios'** "
+                "y elegí el asiento correspondiente. Si no existe, dejalo sin seleccionar. "
+                "**Esto no significa que la diferencia sea un gasto sin contabilizar.**")
+
+    st.markdown("### Estado de las coincidencias")
+    r1, r2, r3, r4 = st.columns(4)
+    r1.metric("Conciliados verificados", len(resultado["conciliados"]))
+    r2.metric("Candidatos únicos para revisar", len(resultado["posibles"]))
+    r3.metric("Cruces ambiguos", len(resultado["ambiguos"]))
+    r4.metric("Sin contraparte", len(resultado["solo_banco"]) + len(resultado["solo_mayor"]))
 
     st.caption("Este resumen no reemplaza la conciliación detallada. Sirve para ver enseguida si la diferencia principal está en saldos, en movimientos del período, en clientes identificados o en el pase de gastos.")
 
