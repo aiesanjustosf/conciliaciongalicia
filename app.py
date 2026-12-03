@@ -14,6 +14,7 @@ import persistencia
 from lectores import ArchivoInvalido, leer_banco, leer_mayor, validar_periodo
 from reportes import generar_excel
 from diferencias import analizar_diferencias_clientes, conflicto_identidad_en_lote
+from presentacion import preparar_tabla_visual
 
 BASE = Path(__file__).resolve().parent
 LOGO = BASE / "assets" / "logo_aie.png"
@@ -54,7 +55,11 @@ def ver_tabla(df: pd.DataFrame, mensaje: str) -> None:
     if df is None or df.empty:
         st.info(mensaje)
     else:
-        st.dataframe(df, use_container_width=True, hide_index=True, height=min(490, max(160, 42 * (len(df) + 1))))
+        # Excel puede mezclar códigos de asiento numéricos y texto.
+        # PyArrow exige columnas homogéneas; se normaliza solo una copia visual.
+        vista = preparar_tabla_visual(df)
+        st.dataframe(vista, use_container_width=True, hide_index=True,
+                     height=min(490, max(160, 42 * (len(vista) + 1))))
 
 
 with st.container():
@@ -432,6 +437,7 @@ with p2:
         if not elegibles.empty:
             tabla_lote = elegibles[["Fila banco", "Fecha banco", "Ordenante banco", "CUIT/CUIL banco", "Fila mayor", "Fecha mayor", "Cuenta asociada", "Asiento", "Importe $", "Motivo", "ID banco", "ID mayor"]].copy()
             tabla_lote.insert(0, "Confirmar", marcar_visibles)
+            tabla_lote = preparar_tabla_visual(tabla_lote)
             editada = st.data_editor(tabla_lote, hide_index=True, use_container_width=True,
                 column_order=["Confirmar", "Fecha banco", "Ordenante banco", "CUIT/CUIL banco", "Fecha mayor", "Cuenta asociada", "Asiento", "Importe $", "Motivo", "Fila banco", "Fila mayor"],
                 disabled=[c for c in tabla_lote.columns if c != "Confirmar"],

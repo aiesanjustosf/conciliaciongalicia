@@ -1,4 +1,4 @@
-# CONTROL CONCILIACIÓN PASTOR — V2.1 · PANEL DE DIFERENCIAS + SIGMA
+# CONTROL CONCILIACIÓN PASTOR — V2.3 · TABLAS CORREGIDAS + SIGMA
 
 Aplicación interna de AIE para conciliar un mayor contable de Banco Galicia con el resumen bancario **ya procesado en Excel** y utilizar un tercer archivo, el **Listado de clientes SIGMA**, como base maestra de identificación.
 
@@ -113,3 +113,9 @@ python -m unittest discover -s tests -v
 - `assets/`: logo/favicons AIE.
 
 **Importante:** comparar el resultado de esta V2 con las conciliaciones manuales del mismo período antes de utilizarla como control contable definitivo.
+
+## Ajuste V2.3: compatibilidad de visualización de tablas
+
+- Se evita el error `ValueError` de Streamlit/PyArrow al mostrar asientos o descripciones del mayor donde Excel mezcla números y texto.
+- `presentacion.py` prepara copias de las tablas únicamente para pantalla; **no altera montos, conciliación, saldos ni Excel exportado**.
+- La grilla de validación rápida también se normaliza para evitar el mismo inconveniente.
