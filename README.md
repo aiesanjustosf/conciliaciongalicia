@@ -146,3 +146,17 @@ código `000252`. `transf pietrani` produce una asociación exacta y orientativa
 
 La V2.5 conserva la estética AIE y el resto de la conciliación de la V2.4. No
 cambia los importes de los archivos ni registra asientos en el sistema contable.
+
+## Versión 2.6 – Visualización de tablas sin errores Arrow
+
+La V2.5 podía fallar con `ValueError` / PyArrow al presentar el detalle de asientos CHESS reconocidos por `Observacion`, aun después de intentar convertir las columnas de tipo `object`.
+
+- `presentacion.py` ahora prepara una vista normal (que preserva columnas numéricas y fechas), **más una vista alternativa enteramente textual** y compatible con PyArrow, con importes en formato argentino.
+- `ver_tabla()` prueba la vista normal; si Streamlit rechaza algún campo, vuelve a mostrar los mismos registros con tipos uniformes. Como último recurso presenta una tabla HTML sin utilizar Arrow (hasta 400 filas en esa vista, con acceso al Excel completo).
+- La grilla de validación por lote usa también tipos seguros para el editor. Si la grilla fallara, habilita un selector alternativo para continuar.
+- La normalización es exclusivamente para pantalla: **no se alteran los DataFrames de conciliación, el motor, los saldos ni los cálculos que alimentan el Excel exportado**.
+- Se incorporaron pruebas de regresión con asientos mixtos, textos, fechas, nulos y filas identificadas por observación.
+
+### Instalación
+
+Reemplazar los archivos de la V2.5 en GitHub (rama que tiene el despliegue de Streamlit funcionando), incluido `presentacion.py` y `app.py`. La aplicación principal sigue siendo `app.py` con Python 3.12. No cargar el padrón SIGMA ni los resúmenes bancarios al repositorio público.

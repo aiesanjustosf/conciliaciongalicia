@@ -15,7 +15,7 @@ import persistencia
 from lectores import ArchivoInvalido, leer_banco, leer_mayor, validar_periodo
 from reportes import generar_excel
 from diferencias import analizar_diferencias_clientes, conflicto_identidad_en_lote
-from presentacion import preparar_tabla_visual
+from presentacion import preparar_tabla_visual, preparar_tabla_texto_seguro
 
 BASE = Path(__file__).resolve().parent
 LOGO = BASE / "assets" / "logo_aie.png"
@@ -66,14 +66,32 @@ def moneda(cent: int | float) -> str:
 
 
 def ver_tabla(df: pd.DataFrame, mensaje: str) -> None:
+    """Nunca interrumpe la app por incompatibilidades de visualización Arrow.
+
+    La conversión afecta exclusivamente a la copia de pantalla, no a los
+    cálculos, relaciones SIGMA ni al Excel que se exporta.
+    """
     if df is None or df.empty:
         st.info(mensaje)
-    else:
-        # Excel puede mezclar códigos de asiento numéricos y texto.
-        # PyArrow exige columnas homogéneas; se normaliza solo una copia visual.
-        vista = preparar_tabla_visual(df)
-        st.dataframe(vista, use_container_width=True, hide_index=True,
-                     height=min(490, max(160, 42 * (len(vista) + 1))))
+        return
+    altura = min(490, max(160, 42 * (len(df) + 1)))
+    try:
+        st.dataframe(preparar_tabla_visual(df), use_container_width=True,
+                     hide_index=True, height=altura)
+    except Exception:
+        # Algunos datos Excel provocan ValueError/ArrowInvalid incluso cuando
+        # la columna tiene dtype object/string. Reintento solo con Unicode.
+        try:
+            st.dataframe(preparar_tabla_texto_seguro(df), use_container_width=True,
+                         hide_index=True, height=altura)
+        except Exception:
+            # Contingencia independiente de Arrow, para no ocultar la tabla.
+            st.caption("Vista alternativa de la tabla (modo de compatibilidad).")
+            st.markdown(preparar_tabla_texto_seguro(df.head(400)).to_html(
+                index=False, escape=True, border=0, classes="aie-fallback-table"
+            ), unsafe_allow_html=True)
+            if len(df) > 400:
+                st.caption("Mostrando las primeras 400 filas; el Excel exportado conserva todas.")
 
 
 logo_b64 = base64.b64encode(LOGO.read_bytes()).decode("ascii")
@@ -533,12 +551,28 @@ with p2:
         if not elegibles.empty:
             tabla_lote = elegibles[["Fila banco", "Fecha banco", "Ordenante banco", "CUIT/CUIL banco", "Fila mayor", "Fecha mayor", "Cuenta asociada", "Asiento", "Importe $", "Motivo", "ID banco", "ID mayor"]].copy()
             tabla_lote.insert(0, "Confirmar", marcar_visibles)
-            tabla_lote = preparar_tabla_visual(tabla_lote)
-            editada = st.data_editor(tabla_lote, hide_index=True, use_container_width=True,
+            tabla_lote = preparar_tabla_texto_seguro(tabla_lote, mantener_booleanos=("Confirmar",))
+            try:
+                editada = st.data_editor(tabla_lote, hide_index=True, use_container_width=True,
                 column_order=["Confirmar", "Fecha banco", "Ordenante banco", "CUIT/CUIL banco", "Fecha mayor", "Cuenta asociada", "Asiento", "Importe $", "Motivo", "Fila banco", "Fila mayor"],
                 disabled=[c for c in tabla_lote.columns if c != "Confirmar"],
                 column_config={"Confirmar": st.column_config.CheckboxColumn("Validar", help="Seleccionar solo después de revisar la coincidencia")},
                 key=f"lote_{llave}_{len(st.session_state['aprobaciones_manuales'])}_{int(marcar_visibles)}")
+            except Exception:
+                st.warning("La tabla editable no está disponible en este navegador. "
+                           "Podés validar los candidatos únicos desde esta lista alternativa.")
+                opciones_lote = list(range(len(tabla_lote)))
+                seleccion_lote = st.multiselect(
+                    "Seleccionar coincidencias verificadas",
+                    options=opciones_lote,
+                    format_func=lambda i: (
+                        f"Banco fila {tabla_lote.iloc[i]['Fila banco']} → "
+                        f"Mayor fila {tabla_lote.iloc[i]['Fila mayor']} · "
+                        f"{tabla_lote.iloc[i]['Importe $']}"
+                    ), key=f"lote_alternativo_{llave}",
+                )
+                editada = tabla_lote.copy()
+                editada["Confirmar"] = [i in seleccion_lote for i in opciones_lote]
             elegidas = editada.loc[editada["Confirmar"] == True]
             confirmacion_lote = st.checkbox(
                 "Verifiqué las operaciones seleccionadas y autorizo su vinculación contable",
